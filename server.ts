@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
@@ -880,11 +881,39 @@ async function startServer() {
   // ============================================================
   // VITE MIDDLEWARE (DEV) / STATIC DIST (PROD)
   // ============================================================
+  const httpServer = http.createServer(app);
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: hmrDisabled ? false : { server: httpServer },
+      },
       appType: 'spa',
+      plugins: [
+        {
+          name: 'safe-vite-hmr-client',
+          transform(code, id) {
+            if (!id.endsWith('vite/dist/client/client.mjs')) return null;
+            if (hmrDisabled) {
+              return code.replace(
+                'transport.connect(createHMRHandler(handleMessage));',
+                '/* HMR disabled */',
+              );
+            }
+            return code
+              .replace(
+                /console\.error\(`\[vite\] failed to connect to websocket[\s\S]*?`\);/g,
+                'console.debug("[vite] websocket HMR connection unavailable.");',
+              )
+              .replace(
+                'transport.connect(createHMRHandler(handleMessage));',
+                'transport.connect(createHMRHandler(handleMessage)).catch(() => {});',
+              );
+          },
+        },
+      ],
     });
     app.use(vite.middlewares);
   } else {
@@ -896,7 +925,7 @@ async function startServer() {
   }
 
   const port = Number(process.env.PORT) || 3000;
-  app.listen(port, '0.0.0.0', () => {
+  httpServer.listen(port, '0.0.0.0', () => {
     console.log(`DebugMind server listening on http://localhost:${port}`);
   });
 }
