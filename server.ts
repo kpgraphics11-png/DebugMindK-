@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
@@ -74,8 +75,44 @@ interface PersistedState {
   pilots: PilotRecord[];
 }
 
-const DATA_FILE = path.resolve(process.cwd(), '.debugmind-state.json');
-const SECRET_FILE = path.resolve(process.cwd(), '.debugmind-secret');
+function resolveRuntimeDir(): string {
+  const candidates = [
+    process.env.DEBUGMIND_DATA_DIR
+      ? path.resolve(process.env.DEBUGMIND_DATA_DIR)
+      : path.join(os.homedir(), '.debugmind'),
+    path.join(os.tmpdir(), 'debugmind-data'),
+  ];
+  for (const dir of candidates) {
+    try {
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      return dir;
+    } catch {
+      // Try next directory candidate
+    }
+  }
+  return path.join(os.tmpdir(), 'debugmind-data');
+}
+
+const RUNTIME_DATA_DIR = resolveRuntimeDir();
+const DATA_FILE = path.join(RUNTIME_DATA_DIR, 'state.json');
+const SECRET_FILE = path.join(RUNTIME_DATA_DIR, 'secret');
+
+function migrateLegacyWorkspaceFile(legacyName: string, targetPath: string) {
+  const legacyPath = path.resolve(process.cwd(), legacyName);
+  try {
+    if (!fs.existsSync(legacyPath)) return;
+    if (!fs.existsSync(targetPath)) {
+      fs.copyFileSync(legacyPath, targetPath);
+      fs.chmodSync(targetPath, 0o600);
+    }
+    fs.unlinkSync(legacyPath);
+  } catch {
+    // Ignore migration errors in restricted filesystems
+  }
+}
+
+migrateLegacyWorkspaceFile('.debugmind-secret', SECRET_FILE);
+migrateLegacyWorkspaceFile('.debugmind-state.json', DATA_FILE);
 
 function loadSecret(): Buffer {
   if (process.env.DEBUGMIND_SECRET_KEY) {
@@ -122,6 +159,7 @@ const state: PersistedState = loadState();
 
 function persistState() {
   try {
+    fs.mkdirSync(RUNTIME_DATA_DIR, { recursive: true, mode: 0o700 });
     fs.writeFileSync(DATA_FILE, JSON.stringify(state, null, 2), { mode: 0o600 });
   } catch {
     // Ignore persistence write error in read-only sandboxes

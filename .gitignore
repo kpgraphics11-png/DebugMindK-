@@ -6,3 +6,5 @@ coverage/
 *.log
 .env*
 !.env.example
+.debugmind-state.json
+.debugmind-secret
