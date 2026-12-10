@@ -1,0 +1,70 @@
+{
+  "nextUserId": 2,
+  "users": [
+    {
+      "name": "SAGAR",
+      "email": "parknovaserver@gmail.com",
+      "institution": "IIT DHARWAD",
+      "role": "Student",
+      "password_salt": "cd6b5756359a60722e8912c588c1a36b",
+      "password_hash": "b5f87643f24df73f289c9d33fb0db8a85506b0683318dfb830273c8159f33b2a",
+      "email_verified": true,
+      "created_at": "2026-12-10T14:25:41.000Z",
+      "id": 1
+    }
+  ],
+  "otps": [],
+  "analyses": [
+    {
+      "id": "657c84fc3dca4f06801a2200e7611821",
+      "user_id": 1,
+      "submitted_at": "2026-12-10T14:31:10.529Z",
+      "predicted_category": null,
+      "category_name": "No Critical Misconception Detected",
+      "confidence": "high",
+      "issue_count": 0
+    }
+  ],
+  "attempts": [],
+  "issuedQuestions": [
+    {
+      "question_id": "q_9831656238624b9290297abc366b3670",
+      "user_id": 1,
+      "item": {
+        "target_category": "M8",
+        "difficulty": "Medium",
+        "question": "What explicit cast can convert an integer operand to double before division?",
+        "cpp_code": "int a = 7;\nint b = 2;\ndouble result = a / b;",
+        "expected_answer": "static_cast<double>",
+        "accepted_answers": [
+          "static_cast<double>",
+          "static cast double",
+          "static_cast<double>(a)"
+        ],
+        "explanation": "Casting an operand with static_cast<double> performs floating-point division.",
+        "learning_objective": "Use explicit casts to control arithmetic types."
+      },
+      "issued_at": "2026-12-10T14:31:26.489Z"
+    },
+    {
+      "question_id": "q_5f43bb5a69d64717947adad1e694b906",
+      "user_id": 1,
+      "item": {
+        "target_category": "M5",
+        "difficulty": "Hard",
+        "question": "Which standard header defines INT_MAX?",
+        "cpp_code": "#include <climits>\nint maximum = INT_MAX;",
+        "expected_answer": "climits",
+        "accepted_answers": [
+          "climits",
+          "<climits>",
+          "limits.h"
+        ],
+        "explanation": "The C++ header <climits> provides macros such as INT_MAX and INT_MIN.",
+        "learning_objective": "Use standard integer limits when reasoning about overflow."
+      },
+      "issued_at": "2026-12-10T14:36:05.394Z"
+    }
+  ],
+  "pilots": []
+}

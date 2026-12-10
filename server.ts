@@ -22,6 +22,7 @@ import {
   TAXONOMY_MAP,
   type QuestionBankItem,
 } from './server/debugmindData.ts';
+import { generateCodingoReply, type CodingoContextData } from './server/codingoEngine.ts';
 
 dotenv.config();
 
@@ -138,6 +139,13 @@ const authStore: AuthStore = {
     state.users.push(user);
     persistState();
     return user;
+  },
+  updateUser(id, patch) {
+    const existing = state.users.find((u) => u.id === id);
+    if (!existing) return undefined;
+    Object.assign(existing, patch);
+    persistState();
+    return existing;
   },
   deleteUser(id) {
     const idx = state.users.findIndex((u) => u.id === id);
@@ -283,6 +291,17 @@ async function startServer() {
     res.json(toPublicUser(req.authUser!));
   });
 
+  const handleUpdateMe = (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const updated = authService.updateProfile(req.authUser!.id, req.body ?? {});
+      res.json(updated);
+    } catch (err) {
+      handleApiError(res, err);
+    }
+  };
+  app.patch('/api/auth/me', requireAuth, handleUpdateMe);
+  app.put('/api/auth/me', requireAuth, handleUpdateMe);
+
   // ============================================================
   // CODE ANALYZER
   // ============================================================
@@ -338,7 +357,23 @@ async function startServer() {
       if (candidates.length === 0) {
         throw createAuthError(404, 'No questions available.');
       }
-      const selected = candidates[crypto.randomInt(0, candidates.length)];
+
+      const excludeQuestionId =
+        typeof req.body?.exclude_question_id === 'string' ? req.body.exclude_question_id : null;
+      const excludedItemId = excludeQuestionId
+        ? state.issuedQuestions.find(
+            (q) => q.question_id === excludeQuestionId && q.user_id === req.authUser!.id,
+          )?.item.id
+        : [...state.issuedQuestions]
+            .reverse()
+            .find((q) => q.user_id === req.authUser!.id)?.item.id;
+
+      const freshCandidates =
+        candidates.length > 1 && excludedItemId
+          ? candidates.filter((item) => item.id !== excludedItemId)
+          : candidates;
+      const pool = freshCandidates.length > 0 ? freshCandidates : candidates;
+      const selected = pool[crypto.randomInt(0, pool.length)];
       const question_id = `q_${crypto.randomUUID().replace(/-/g, '')}`;
 
       state.issuedQuestions.push({
@@ -756,40 +791,90 @@ async function startServer() {
   // ============================================================
   // CODINGO ASSISTANT
   // ============================================================
-  app.post('/api/codingo/chat', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.post('/api/codingo/chat', requireAuth, async (req: AuthenticatedRequest, res) => {
     const question = String(req.body?.question ?? '').trim();
     if (question.length < 2) {
       res.status(422).json({ detail: 'Please enter a more specific question.' });
       return;
     }
+
     const user = req.authUser!;
     const userAnalyses = state.analyses.filter((a) => a.user_id === user.id);
     const userAttempts = state.attempts.filter((a) => a.user_id === user.id);
+    const attempted = userAttempts.length;
     const solved = userAttempts.filter((a) => a.correct).length;
-    const accuracy = userAttempts.length
-      ? `${Math.round((solved / userAttempts.length) * 100)}%`
-      : 'no attempts yet';
 
-    const topCategory = userAnalyses[userAnalyses.length - 1]?.predicted_category;
-    const answerLines = [
-      `### DebugMind Learning Summary for ${user.name}`,
-      `- **Code Analyzer submissions:** ${userAnalyses.length}`,
-      `- **Practice questions:** ${userAttempts.length} attempted, ${solved} solved (${accuracy})`,
-      topCategory
-        ? `- **Most recent detected misconception:** \`${topCategory}\` (${getCategoryName(topCategory)})`
-        : '- **Detected misconceptions:** None recorded yet — submit C++ code in Code Analyzer to begin.',
-      '',
-      '### Next Step',
-      topCategory
-        ? `Focus on targeted practice drills for **${topCategory} (${getCategoryName(topCategory)})** in the Practice Arena, and double-check compiler warnings before running your code.`
-        : 'Try loading one of the C++ samples in **Code Analyzer** or generating an Easy exercise in **Practice Arena** to build your diagnostic profile.',
-    ];
+    const categoryCountMap = new Map<string, { category: string; name: string; occurrences: number }>();
+    for (const a of userAnalyses) {
+      if (!a.predicted_category) continue;
+      const existing = categoryCountMap.get(a.predicted_category);
+      if (existing) existing.occurrences += 1;
+      else {
+        categoryCountMap.set(a.predicted_category, {
+          category: a.predicted_category,
+          name: getCategoryName(a.predicted_category),
+          occurrences: 1,
+        });
+      }
+    }
 
-    res.json({
-      answer: answerLines.join('\n'),
-      assistant: 'Codingo',
-      model: 'DebugMind Diagnostic Engine',
-    });
+    const categoryPerformance = TAXONOMY.map((cat) => {
+      const catAttempts = userAttempts.filter((a) => a.target_category === cat.id);
+      const catAttempted = catAttempts.length;
+      const catSolved = catAttempts.filter((a) => a.correct).length;
+      return {
+        category: cat.id,
+        name: cat.name,
+        attempted: catAttempted,
+        solved: catSolved,
+        incorrect: catAttempted - catSolved,
+        accuracy_percent: catAttempted ? Math.round((catSolved / catAttempted) * 1000) / 10 : null,
+      };
+    }).filter((c) => c.attempted > 0);
+
+    const context: CodingoContextData = {
+      profile: {
+        name: user.name,
+        institution: user.institution,
+        role: user.role,
+      },
+      code_analyzer: {
+        total_submissions: userAnalyses.length,
+        category_counts: [...categoryCountMap.values()].sort((a, b) => b.occurrences - a.occurrences),
+        recent_submissions: userAnalyses.slice(-10).reverse().map((a) => ({
+          submitted_at: a.submitted_at,
+          predicted_category: a.predicted_category,
+          category_name: a.category_name,
+          confidence: a.confidence,
+          issue_count: a.issue_count,
+        })),
+      },
+      practice: {
+        total_attempted: attempted,
+        total_solved: solved,
+        total_incorrect: attempted - solved,
+        accuracy_percent: attempted ? Math.round((solved / attempted) * 1000) / 10 : null,
+        category_performance: categoryPerformance,
+        recent_attempts: userAttempts.slice(-10).reverse().map((p) => ({
+          submitted_at: p.submitted_at,
+          target_category: p.target_category,
+          difficulty: p.difficulty,
+          correct: p.correct,
+        })),
+      },
+    };
+
+    try {
+      const reply = await generateCodingoReply(question, context);
+      res.json({
+        answer: reply.answer,
+        assistant: 'Codingo',
+        model: reply.model,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Codingo could not generate a response.';
+      res.status(503).json({ detail: `Codingo AI error: ${msg}` });
+    }
   });
 
   // ============================================================

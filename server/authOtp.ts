@@ -323,6 +323,15 @@ export interface AuthStore {
   getUserByEmail(email: string): StoredUser | undefined;
   getUserById(id: number): StoredUser | undefined;
   createUser(input: Omit<StoredUser, 'id'>): StoredUser;
+  updateUser(
+    id: number,
+    patch: Partial<
+      Pick<
+        StoredUser,
+        'name' | 'institution' | 'role' | 'password_salt' | 'password_hash' | 'created_at'
+      >
+    >,
+  ): StoredUser | undefined;
   deleteUser(id: number): void;
   markEmailVerified(email: string): StoredUser | undefined;
   getOtp(email: string): OtpRecord | undefined;
@@ -378,7 +387,8 @@ export function createAuthService(options: AuthServiceOptions) {
       existing &&
       currentSec - existing.last_sent_at < OTP_RESEND_COOLDOWN_SECONDS
     ) {
-      throw createAuthError(429, 'Please wait before requesting another verification code.');
+      const waitSec = Math.max(1, OTP_RESEND_COOLDOWN_SECONDS - (currentSec - existing.last_sent_at));
+      throw createAuthError(429, `Please wait ${waitSec}s before requesting another verification code.`);
     }
 
     const code = generateOtp();
@@ -426,21 +436,36 @@ export function createAuthService(options: AuthServiceOptions) {
     if (password.length < 8 || password.length > 128) {
       throw createAuthError(400, 'Password must be at least 8 characters.');
     }
-    if (store.getUserByEmail(email)) {
+
+    const existing = store.getUserByEmail(email);
+    if (existing && existing.email_verified) {
       throw createAuthError(409, 'An account with this email already exists.');
     }
 
     const saltHex = generateSaltHex();
-    const user = store.createUser({
-      name,
-      email,
-      institution,
-      role: role || 'Student',
-      password_salt: saltHex,
-      password_hash: hashPassword(password, saltHex),
-      email_verified: false,
-      created_at: new Date(now() * 1000).toISOString(),
-    });
+    const passwordHash = hashPassword(password, saltHex);
+    const timestamp = new Date(now() * 1000).toISOString();
+
+    const createdNew = !existing;
+    const user = existing
+      ? (store.updateUser(existing.id, {
+          name,
+          institution,
+          role: role || 'Student',
+          password_salt: saltHex,
+          password_hash: passwordHash,
+          created_at: timestamp,
+        }) ?? existing)
+      : store.createUser({
+          name,
+          email,
+          institution,
+          role: role || 'Student',
+          password_salt: saltHex,
+          password_hash: passwordHash,
+          email_verified: false,
+          created_at: timestamp,
+        });
 
     try {
       const delivery = await issueOtp(email, 'register', name, true);
@@ -453,7 +478,9 @@ export function createAuthService(options: AuthServiceOptions) {
         ...(delivery.previewCode ? { preview_otp: delivery.previewCode } : {}),
       };
     } catch (error) {
-      store.deleteUser(user.id);
+      if (createdNew) {
+        store.deleteUser(user.id);
+      }
       store.deleteOtp(email);
       throw error;
     }
@@ -557,6 +584,39 @@ export function createAuthService(options: AuthServiceOptions) {
     };
   }
 
+  function updateProfile(
+    userId: number,
+    input: { name?: string; institution?: string; role?: string },
+  ): PublicUser {
+    const existing = store.getUserById(userId);
+    if (!existing) {
+      throw createAuthError(404, 'Account not found.');
+    }
+
+    const nextName = input.name !== undefined ? input.name.trim() : existing.name;
+    if (nextName.length < 2 || nextName.length > 100) {
+      throw createAuthError(400, 'Name must contain between 2 and 100 characters.');
+    }
+
+    const nextInstitution =
+      input.institution !== undefined
+        ? input.institution.trim().slice(0, 150)
+        : existing.institution;
+    const nextRole =
+      input.role !== undefined
+        ? (input.role.trim().slice(0, 150) || 'Student')
+        : existing.role;
+
+    const updated =
+      store.updateUser(userId, {
+        name: nextName,
+        institution: nextInstitution,
+        role: nextRole,
+      }) ?? existing;
+
+    return toPublicUser(updated);
+  }
+
   function authenticateBearer(authHeader: string | undefined): StoredUser {
     if (!authHeader || !authHeader.toLowerCase().startsWith('bearer ')) {
       throw createAuthError(401, 'Authentication required.');
@@ -581,6 +641,7 @@ export function createAuthService(options: AuthServiceOptions) {
     login,
     verifyEmail,
     resendVerification,
+    updateProfile,
     authenticateBearer,
   };
 }

@@ -35,6 +35,7 @@ export function PracticeArena() {
   const [session, setSession] = useState({ attempted: 0, solved: 0 });
 
   const loadQuestion = useCallback(async () => {
+    const previousId = question?.question_id;
     setLoading(true);
     setError(null);
     setQuestion(null);
@@ -43,6 +44,7 @@ export function PracticeArena() {
       const generated = await generateQuestion({
         category: category === 'any' ? null : category,
         difficulty,
+        ...(previousId ? { exclude_question_id: previousId } : {}),
       });
       const qa = await validateGeneratedQuestion(generated);
       setQuestion(generated);
@@ -52,7 +54,7 @@ export function PracticeArena() {
     } finally {
       setLoading(false);
     }
-  }, [category, difficulty]);
+  }, [category, difficulty, question?.question_id]);
 
   const applyFilters = (nextCategory: string, nextDifficulty: Difficulty) => {
     setCategory(nextCategory);

@@ -5,6 +5,7 @@ import { emitProgressUpdated } from './progressEvents';
 export async function generateQuestion(params: {
   category: string | null;
   difficulty: Difficulty;
+  exclude_question_id?: string;
 }): Promise<GeneratedQuestion> {
   return apiRequest<GeneratedQuestion>('/api/questions/generate', {
     method: 'POST',

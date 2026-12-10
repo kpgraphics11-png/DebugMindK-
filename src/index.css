@@ -23,6 +23,13 @@
 
   html.light {
     color-scheme: light;
+    --color-navy-950: #f4f7fb;
+    --color-navy-900: #ffffff;
+    --color-navy-850: #ffffff;
+    --color-navy-800: #f1f5f9;
+    --color-navy-700: #e2e8f0;
+    --color-navy-600: #cbd5e1;
+    --color-navy-500: #94a3b8;
   }
 
   body {
@@ -160,6 +167,11 @@ html.light body [class*="bg-navy-800"] {
   background-color: #f1f5f9;
 }
 
+html.light body [class*="bg-navy-700"] {
+  background-color: #e2e8f0;
+}
+
+html.light body [class*="border-navy-800"],
 html.light body [class*="border-navy-700"] {
   border-color: #dbe3ee;
 }
@@ -168,9 +180,11 @@ html.light body [class*="border-navy-600"] {
   border-color: #cbd5e1;
 }
 
+html.light body [class*="text-white"],
+html.light body [class*="text-slate-50"],
 html.light body [class*="text-slate-100"],
 html.light body [class*="text-slate-200"] {
-  color: #172033;
+  color: #0f172a;
 }
 
 html.light body [class*="text-slate-300"] {
@@ -178,7 +192,7 @@ html.light body [class*="text-slate-300"] {
 }
 
 html.light body [class*="text-slate-400"] {
-  color: #64748b;
+  color: #475569;
 }
 
 html.light body [class*="text-slate-500"],
@@ -186,11 +200,52 @@ html.light body [class*="text-slate-600"] {
   color: #64748b;
 }
 
-html.light body [class*="text-"] {
-  color: #111827 !important;
+html.light body [class*="text-cyan-100"],
+html.light body [class*="text-cyan-200"],
+html.light body [class*="text-cyan-300"],
+html.light body [class*="text-cyan-400"] {
+  color: #0e7490;
+}
+
+html.light body [class*="text-emerald-200"],
+html.light body [class*="text-emerald-300"],
+html.light body [class*="text-emerald-400"] {
+  color: #047857;
+}
+
+html.light body [class*="text-amber-200"],
+html.light body [class*="text-amber-300"],
+html.light body [class*="text-amber-400"] {
+  color: #b45309;
+}
+
+html.light body [class*="text-rose-200"],
+html.light body [class*="text-rose-300"],
+html.light body [class*="text-rose-400"],
+html.light body [class*="text-red-300"] {
+  color: #be123c;
+}
+
+html.light body [class*="text-violet-300"],
+html.light body [class*="text-violet-400"] {
+  color: #6d28d9;
+}
+
+html.light body [class*="text-blue-300"],
+html.light body [class*="text-blue-400"] {
+  color: #1d4ed8;
+}
+
+html.light body .btn-primary {
+  background-color: #0891b2;
+  color: #ffffff;
+}
+
+html.light body .btn-primary:hover {
+  background-color: #0e7490;
 }
 
 html.light body input::placeholder,
 html.light body textarea::placeholder {
-  color: #475569 !important;
+  color: #64748b;
 }

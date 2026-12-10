@@ -30,7 +30,7 @@ import { useApp } from '@/context/AppContext';
 
 const RING_SIZE = 168;
 
-function ProgressRing({ value }: { value: number }) {
+function ProgressRing({ value, isLight }: { value: number; isLight: boolean }) {
   const circumference = 2 * Math.PI * 70;
   const dash = (Math.min(100, Math.max(0, value)) / 100) * circumference;
 
@@ -42,13 +42,20 @@ function ProgressRing({ value }: { value: number }) {
       role="img"
       aria-label={`Overall progress ${value}%`}
     >
-      <circle cx="84" cy="84" r="70" fill="none" stroke="#131d33" strokeWidth="14" />
       <circle
         cx="84"
         cy="84"
         r="70"
         fill="none"
-        stroke="#22d3ee"
+        stroke={isLight ? '#e2e8f0' : '#131d33'}
+        strokeWidth="14"
+      />
+      <circle
+        cx="84"
+        cy="84"
+        r="70"
+        fill="none"
+        stroke={isLight ? '#0891b2' : '#22d3ee'}
         strokeWidth="14"
         strokeLinecap="round"
         strokeDasharray={`${dash} ${circumference}`}
@@ -58,7 +65,7 @@ function ProgressRing({ value }: { value: number }) {
         x="84"
         y="80"
         textAnchor="middle"
-        className="fill-slate-50"
+        fill={isLight ? '#0f172a' : '#f8fafc'}
         fontSize="30"
         fontWeight="700"
       >
@@ -68,7 +75,7 @@ function ProgressRing({ value }: { value: number }) {
         x="84"
         y="102"
         textAnchor="middle"
-        className="fill-slate-500"
+        fill={isLight ? '#64748b' : '#94a3b8'}
         fontSize="11"
       >
         overall progress
@@ -78,7 +85,7 @@ function ProgressRing({ value }: { value: number }) {
 }
 
 export function LearningAnalytics() {
-  const { mockMode } = useApp();
+  const { mockMode, theme } = useApp();
 
   const [overview, setOverview] = useState<ProgressOverview | null>(null);
   const [stats, setStats] = useState<CategoryStat[]>([]);
@@ -277,7 +284,9 @@ export function LearningAnalytics() {
         />
         <StatCard
           label="Current streak"
-          value={`${overview?.current_streak_days ?? 0} days`}
+          value={`${overview?.current_streak_days ?? 0} ${
+            (overview?.current_streak_days ?? 0) === 1 ? 'day' : 'days'
+          }`}
           icon={Flame}
           hint="Consecutive active days"
           tone="violet"
@@ -291,7 +300,7 @@ export function LearningAnalytics() {
           subtitle="Curriculum completion estimate"
         >
           <div className="flex h-full items-center justify-center py-2">
-            <ProgressRing value={overview?.overall_progress ?? 0} />
+            <ProgressRing value={overview?.overall_progress ?? 0} isLight={theme === 'light'} />
           </div>
         </DashboardCard>
 

@@ -67,6 +67,7 @@ export interface AuthActionResult {
 interface AppState {
   user: UserProfile;
   setUser: (patch: Partial<UserProfile>) => void;
+  updateProfile: (patch: { name: string; institution: string; role: string }) => Promise<UserProfile>;
   editor: EditorPrefs;
   setEditor: (patch: Partial<EditorPrefs>) => void;
   theme: ThemePreference;
@@ -287,6 +288,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setUserState((previous) => ({ ...previous, ...patch }));
   }, []);
 
+  const updateProfile = useCallback(async (patch: {
+    name: string;
+    institution: string;
+    role: string;
+  }): Promise<UserProfile> => {
+    if (IS_MOCK_MODE) {
+      let nextProfile: UserProfile = { ...user, ...patch };
+      setUserState(nextProfile);
+      return nextProfile;
+    }
+
+    const updated = await apiRequest<UserProfile>('/api/auth/me', {
+      method: 'PATCH',
+      body: patch,
+    });
+    setUserState(updated);
+    return updated;
+  }, [user]);
+
   const setEditor = useCallback((patch: Partial<EditorPrefs>) => {
     setEditorState((previous) => ({ ...previous, ...patch }));
   }, []);
@@ -299,6 +319,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     () => ({
       user,
       setUser,
+      updateProfile,
       editor,
       setEditor,
       theme,
@@ -317,6 +338,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [
       user,
       setUser,
+      updateProfile,
       editor,
       setEditor,
       theme,

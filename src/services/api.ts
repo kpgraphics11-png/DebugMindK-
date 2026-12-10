@@ -69,12 +69,17 @@ export async function apiRequest<T>(
   }
 
   if (!response.ok) {
+    const trimmed = typeof parsed === 'string' ? parsed.trim() : '';
+    const isHtmlResponse =
+      trimmed.startsWith('<') || /<!doctype|<html|<head|<body/i.test(trimmed.slice(0, 200));
     const detailMessage =
       parsed && typeof parsed === 'object' && 'detail' in parsed
         ? String((parsed as { detail: unknown }).detail)
-        : typeof parsed === 'string' && parsed.trim()
-          ? parsed
-          : `Request failed with status ${response.status}`;
+        : trimmed && !isHtmlResponse
+          ? trimmed
+          : isHtmlResponse
+            ? `Server returned an unexpected response (${response.status}). Please try again.`
+            : `Request failed with status ${response.status}`;
 
     throw new ApiError(detailMessage, response.status, parsed);
   }

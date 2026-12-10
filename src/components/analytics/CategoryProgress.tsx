@@ -8,6 +8,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { useApp } from '@/context/AppContext';
 
 export interface CategoryDatum {
   category: string;
@@ -25,6 +26,9 @@ export function CategoryProgress({
   suffix?: string;
   height?: number;
 }) {
+  const { theme } = useApp();
+  const isLight = theme === 'light';
+
   if (!data.length) {
     return (
       <div
@@ -37,37 +41,37 @@ export function CategoryProgress({
   }
 
   const getBarColor = (value: number) => {
-    if (mode === 'count') return '#22d3ee';
-    if (value < 50) return '#fb7185';
-    if (value < 75) return '#fbbf24';
-    return '#22d3ee';
+    if (mode === 'count') return isLight ? '#0891b2' : '#22d3ee';
+    if (value < 50) return isLight ? '#e11d48' : '#fb7185';
+    if (value < 75) return isLight ? '#d97706' : '#fbbf24';
+    return isLight ? '#0891b2' : '#22d3ee';
   };
 
   return (
     <div style={{ width: '100%', height }}>
       <ResponsiveContainer width="100%" height="100%">
         <BarChart data={data} margin={{ top: 8, right: 12, left: -12, bottom: 4 }}>
-          <CartesianGrid strokeDasharray="3 3" stroke="#1b2740" vertical={false} />
+          <CartesianGrid strokeDasharray="3 3" stroke={isLight ? '#e2e8f0' : '#1b2740'} vertical={false} />
           <XAxis
             dataKey="category"
-            tick={{ fill: '#94a3b8', fontSize: 11 }}
-            axisLine={{ stroke: '#1b2740' }}
+            tick={{ fill: isLight ? '#475569' : '#94a3b8', fontSize: 11 }}
+            axisLine={{ stroke: isLight ? '#e2e8f0' : '#1b2740' }}
             tickLine={false}
           />
           <YAxis
             allowDecimals={false}
             domain={mode === 'accuracy' ? [0, 100] : ['auto', 'auto']}
-            tick={{ fill: '#94a3b8', fontSize: 11 }}
+            tick={{ fill: isLight ? '#475569' : '#94a3b8', fontSize: 11 }}
             axisLine={false}
             tickLine={false}
           />
           <Tooltip
-            cursor={{ fill: 'rgba(34, 211, 238, 0.06)' }}
+            cursor={{ fill: isLight ? 'rgba(8, 145, 178, 0.08)' : 'rgba(34, 211, 238, 0.06)' }}
             contentStyle={{
-              backgroundColor: '#0e1627',
-              borderColor: '#263455',
+              backgroundColor: isLight ? '#ffffff' : '#0e1627',
+              borderColor: isLight ? '#cbd5e1' : '#263455',
               borderRadius: 10,
-              color: '#e2e8f0',
+              color: isLight ? '#0f172a' : '#e2e8f0',
               fontSize: 12,
             }}
             formatter={(value: unknown) => [`${value}${suffix}`, mode === 'accuracy' ? 'Accuracy' : 'Count']}

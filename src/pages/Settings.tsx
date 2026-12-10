@@ -1,18 +1,38 @@
-import { useState } from 'react';
-import { CheckCircle2, Mail, School, UserRound, WandSparkles } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { CheckCircle2, Loader2, Mail, School, UserRound, WandSparkles } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { DashboardCard } from '@/components/ui/DashboardCard';
 import { Badge } from '@/components/ui/Badge';
 
 export function Settings() {
-  const { user, setUser, editor, setEditor, theme, setTheme } = useApp();
+  const { user, updateProfile, editor, setEditor, theme, setTheme } = useApp();
+  const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [profileDraft, setProfileDraft] = useState(user);
 
-  const saveProfile = () => {
-    setUser(profileDraft);
-    setSaved(true);
-    window.setTimeout(() => setSaved(false), 2500);
+  useEffect(() => {
+    setProfileDraft(user);
+  }, [user]);
+
+  const saveProfile = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setSaving(true);
+    setSaved(false);
+    setSaveError(null);
+    try {
+      await updateProfile({
+        name: profileDraft.name,
+        institution: profileDraft.institution,
+        role: profileDraft.role,
+      });
+      setSaved(true);
+      window.setTimeout(() => setSaved(false), 2500);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Unable to save profile.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -21,11 +41,11 @@ export function Settings() {
         {/* Profile */}
         <DashboardCard
           title="User profile"
-          subtitle="Shown in the sidebar and navbar"
+          subtitle="Saved to your account and shown in the sidebar and navbar"
           icon={<UserRound className="h-4 w-4" />}
           action={saved ? <Badge tone="emerald"><CheckCircle2 className="h-3 w-3" />Saved</Badge> : null}
         >
-          <div className="space-y-4">
+          <form onSubmit={saveProfile} className="space-y-4">
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
                 <label htmlFor="set-name" className="mb-1.5 block text-xs font-medium text-slate-400">Full name</label>
@@ -33,19 +53,23 @@ export function Settings() {
                   id="set-name"
                   className="input-field"
                   value={profileDraft.name}
+                  minLength={2}
+                  maxLength={100}
+                  required
                   onChange={(e) => setProfileDraft({ ...profileDraft, name: e.target.value })}
                 />
               </div>
               <div>
-                <label htmlFor="set-email" className="mb-1.5 block text-xs font-medium text-slate-400">Email</label>
+                <label htmlFor="set-email" className="mb-1.5 block text-xs font-medium text-slate-400">Verified email</label>
                 <div className="relative">
                   <Mail className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
                   <input
                     id="set-email"
                     type="email"
-                    className="input-field pl-9"
+                    readOnly
+                    title="Verified account email used for login OTP delivery"
+                    className="input-field cursor-not-allowed pl-9 opacity-75"
                     value={profileDraft.email}
-                    onChange={(e) => setProfileDraft({ ...profileDraft, email: e.target.value })}
                   />
                 </div>
               </div>
@@ -56,6 +80,7 @@ export function Settings() {
                   <input
                     id="set-inst"
                     className="input-field pl-9"
+                    maxLength={150}
                     value={profileDraft.institution}
                     onChange={(e) => setProfileDraft({ ...profileDraft, institution: e.target.value })}
                   />
@@ -66,18 +91,25 @@ export function Settings() {
                 <input
                   id="set-role"
                   className="input-field"
+                  maxLength={150}
                   value={profileDraft.role}
                   onChange={(e) => setProfileDraft({ ...profileDraft, role: e.target.value })}
                 />
               </div>
             </div>
-            <button type="button" onClick={saveProfile} className="btn-primary">
-              Save profile
+            {saveError && (
+              <p role="alert" className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                {saveError}
+              </p>
+            )}
+            <button type="submit" disabled={saving} className="btn-primary">
+              {saving && <Loader2 className="h-4 w-4 animate-spin" />}
+              {saving ? 'Saving...' : 'Save profile'}
             </button>
             <p className="text-xs text-slate-500">
-              Display preferences and profile edits update your active session immediately.
+              Profile updates are saved to your account. Your verified email is used for login OTP security.
             </p>
-          </div>
+          </form>
         </DashboardCard>
 
         {/* Display preferences */}

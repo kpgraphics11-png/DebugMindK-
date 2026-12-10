@@ -131,7 +131,7 @@ function renderInlineMarkdown(text: string): ReactNode[] {
       return (
         <code
           key={index}
-          className="rounded bg-navy-900 px-1.5 py-0.5 font-mono text-cyan-300"
+          className="rounded border border-navy-700/70 bg-navy-800/80 px-1.5 py-0.5 font-mono text-cyan-300"
         >
           {part.slice(1, -1)}
         </code>
@@ -615,7 +615,7 @@ export function Codingo() {
               type="button"
               onClick={() => void submitQuestion()}
               disabled={loading || !input.trim()}
-              className="grid h-11 w-11 shrink-0 place-items-center rounded-lg bg-cyan-500 text-navy-950 transition-colors hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-40"
+              className="btn-primary !h-11 !w-11 !p-0 shrink-0"
               title="Send question"
             >
               {loading ? (

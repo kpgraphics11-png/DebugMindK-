@@ -30,6 +30,12 @@ function createMemoryStore(): AuthStore {
       users.set(user.id, user);
       return user;
     },
+    updateUser(id, patch) {
+      const existing = users.get(id);
+      if (!existing) return undefined;
+      Object.assign(existing, patch);
+      return existing;
+    },
     deleteUser(id) {
       users.delete(id);
     },
@@ -93,6 +99,82 @@ test('register sends a 6-digit OTP email and verifies account creation', async (
   const authenticated = service.authenticateBearer(`Bearer ${auth.access_token}`);
   assert.equal(authenticated.email, 'aarav@example.com');
   assert.equal(authenticated.email_verified, true);
+});
+
+test('re-registering an unverified account updates details and issues a fresh OTP, while verified accounts return 409', async () => {
+  const sent: EmailMessage[] = [];
+  const codes = ['111111', '222222'];
+  const service = createAuthService({
+    store: createMemoryStore(),
+    secret: crypto.randomBytes(32),
+    generateOtp: () => codes.shift() ?? '999999',
+    sendEmail: async (msg) => {
+      sent.push(msg);
+      return { mode: 'smtp' };
+    },
+  });
+
+  await service.register({
+    name: 'Initial Name',
+    email: 'pending@example.com',
+    password: 'Password1234',
+  });
+
+  const retry = await service.register({
+    name: 'Updated Name',
+    email: 'pending@example.com',
+    password: 'NewPassword1234',
+    institution: 'NIT',
+    role: 'Researcher',
+  });
+
+  assert.equal(retry.verification_required, true);
+  assert.equal(sent.length, 2);
+
+  const auth = await service.verifyEmail({ email: 'pending@example.com', code: '222222' });
+  assert.equal(auth.user.name, 'Updated Name');
+  assert.equal(auth.user.institution, 'NIT');
+
+  await assert.rejects(
+    () =>
+      service.register({
+        name: 'Another Name',
+        email: 'pending@example.com',
+        password: 'Password1234',
+      }),
+    (err: { status?: number }) => err.status === 409,
+  );
+});
+
+test('updateProfile persists validated user details without altering email', async () => {
+  const service = createAuthService({
+    store: createMemoryStore(),
+    secret: crypto.randomBytes(32),
+    generateOtp: () => '333444',
+    sendEmail: async () => ({ mode: 'preview', previewCode: '333444' }),
+  });
+
+  await service.register({
+    name: 'Old Name',
+    email: 'profile@example.com',
+    password: 'Password1234',
+  });
+  const auth = await service.verifyEmail({ email: 'profile@example.com', code: '333444' });
+
+  const updated = service.updateProfile(auth.user.id, {
+    name: 'New Name',
+    institution: 'MIT',
+    role: 'TA',
+  });
+  assert.equal(updated.name, 'New Name');
+  assert.equal(updated.institution, 'MIT');
+  assert.equal(updated.role, 'TA');
+  assert.equal(updated.email, 'profile@example.com');
+
+  assert.throws(
+    () => service.updateProfile(auth.user.id, { name: 'A' }),
+    (err: { status?: number }) => err.status === 400,
+  );
 });
 
 test('login on an already verified user sends a fresh login OTP email and verifies it', async () => {

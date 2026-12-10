@@ -8,6 +8,7 @@ import {
   YAxis,
 } from 'recharts';
 import type { ActivityPoint } from '@/types';
+import { useApp } from '@/context/AppContext';
 
 export function ProgressChart({
   data,
@@ -16,6 +17,9 @@ export function ProgressChart({
   data: ActivityPoint[];
   height?: number;
 }) {
+  const { theme } = useApp();
+  const isLight = theme === 'light';
+
   if (!data.length) {
     return (
       <div
@@ -32,39 +36,42 @@ export function ProgressChart({
     label: point.date.slice(5),
   }));
 
+  const cyanColor = isLight ? '#0891b2' : '#22d3ee';
+  const emeraldColor = isLight ? '#059669' : '#34d399';
+
   return (
     <div style={{ width: '100%', height }}>
       <ResponsiveContainer width="100%" height="100%">
         <AreaChart data={formatted} margin={{ top: 8, right: 12, left: -12, bottom: 4 }}>
           <defs>
             <linearGradient id="dmCyan" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="5%" stopColor="#22d3ee" stopOpacity={0.35} />
-              <stop offset="95%" stopColor="#22d3ee" stopOpacity={0} />
+              <stop offset="5%" stopColor={cyanColor} stopOpacity={0.35} />
+              <stop offset="95%" stopColor={cyanColor} stopOpacity={0} />
             </linearGradient>
             <linearGradient id="dmEmerald" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="5%" stopColor="#34d399" stopOpacity={0.35} />
-              <stop offset="95%" stopColor="#34d399" stopOpacity={0} />
+              <stop offset="5%" stopColor={emeraldColor} stopOpacity={0.35} />
+              <stop offset="95%" stopColor={emeraldColor} stopOpacity={0} />
             </linearGradient>
           </defs>
-          <CartesianGrid strokeDasharray="3 3" stroke="#1b2740" vertical={false} />
+          <CartesianGrid strokeDasharray="3 3" stroke={isLight ? '#e2e8f0' : '#1b2740'} vertical={false} />
           <XAxis
             dataKey="label"
-            tick={{ fill: '#94a3b8', fontSize: 11 }}
-            axisLine={{ stroke: '#1b2740' }}
+            tick={{ fill: isLight ? '#475569' : '#94a3b8', fontSize: 11 }}
+            axisLine={{ stroke: isLight ? '#e2e8f0' : '#1b2740' }}
             tickLine={false}
           />
           <YAxis
             allowDecimals={false}
-            tick={{ fill: '#94a3b8', fontSize: 11 }}
+            tick={{ fill: isLight ? '#475569' : '#94a3b8', fontSize: 11 }}
             axisLine={false}
             tickLine={false}
           />
           <Tooltip
             contentStyle={{
-              backgroundColor: '#0e1627',
-              borderColor: '#263455',
+              backgroundColor: isLight ? '#ffffff' : '#0e1627',
+              borderColor: isLight ? '#cbd5e1' : '#263455',
               borderRadius: 10,
-              color: '#e2e8f0',
+              color: isLight ? '#0f172a' : '#e2e8f0',
               fontSize: 12,
             }}
           />
@@ -72,7 +79,7 @@ export function ProgressChart({
             type="monotone"
             dataKey="submissions"
             name="Code submissions"
-            stroke="#22d3ee"
+            stroke={cyanColor}
             strokeWidth={2}
             fill="url(#dmCyan)"
           />
@@ -80,7 +87,7 @@ export function ProgressChart({
             type="monotone"
             dataKey="solved"
             name="Questions solved"
-            stroke="#34d399"
+            stroke={emeraldColor}
             strokeWidth={2}
             fill="url(#dmEmerald)"
           />

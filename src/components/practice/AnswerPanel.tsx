@@ -98,7 +98,7 @@ export function AnswerPanel({
           {!feedback.correct && (
             <p className="mt-2 text-xs text-slate-300">
               Expected answer:{' '}
-              <code className="rounded bg-navy-900 px-1.5 py-0.5 font-mono text-cyan-300">
+              <code className="rounded border border-navy-700/70 bg-navy-800/80 px-1.5 py-0.5 font-mono text-cyan-300">
                 {feedback.expected_answer}
               </code>
             </p>
