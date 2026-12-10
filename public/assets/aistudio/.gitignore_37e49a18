@@ -1,0 +1,32 @@
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Python virtual environments
+.venv/
+venv/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Node.js dependencies and build output
+node_modules/
+frontend/node_modules/
+frontend/dist/
+
+# Generated C++ binaries
+*.exe
+*.out
+*.o
+*.address.out
+*.undefined.out
+tests/asan_check
+tests/ubsan_check
+
+# IDE settings
+.vscode/
+
+frontend/.vite/

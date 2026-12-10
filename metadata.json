@@ -1,0 +1,6 @@
+{
+  "name": "DebugMind",
+  "description": "AI-powered diagnostic C++ tutor with email OTP verification for account creation and login.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
