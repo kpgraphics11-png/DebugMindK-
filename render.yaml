@@ -11,15 +11,9 @@ services:
         value: production
       - key: DEBUGMIND_SECRET_KEY
         generateValue: true
-      - key: SMTP_EMAIL
+      - key: RESEND_API_KEY
         sync: false
-      - key: SMTP_APP_PASSWORD
-        sync: false
-      - key: SMTP_HOST
-        value: smtp.gmail.com
-      - key: SMTP_PORT
-        value: "465"
-      - key: SMTP_FROM_NAME
-        value: DebugMind
+      - key: RESEND_FROM
+        value: "DebugMind <onboarding@resend.dev>"
       - key: GEMINI_API_KEY
         value: ""
