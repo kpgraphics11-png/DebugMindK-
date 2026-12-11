@@ -207,10 +207,10 @@ export function Auth() {
                 {previewOtp && (
                   <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-200">
                     <p className="font-semibold text-amber-300">
-                      Email provider not configured yet — preview OTP: <span data-testid="preview-otp" className="font-mono text-sm tracking-widest text-white">{previewOtp}</span>
+                      SMTP not configured yet — preview OTP: <span data-testid="preview-otp" className="font-mono text-sm tracking-widest text-white">{previewOtp}</span>
                     </p>
                     <p className="mt-1 text-amber-200/80">
-                      Add <code className="font-mono">RESEND_API_KEY</code> (recommended for Render) or <code className="font-mono">SMTP_EMAIL</code> + <code className="font-mono">SMTP_APP_PASSWORD</code> in Environment Variables to send real OTP emails.
+                      Add <code className="font-mono">SMTP_EMAIL</code> and <code className="font-mono">SMTP_APP_PASSWORD</code> in Secrets to send real emails from your inbox.
                     </p>
                   </div>
                 )}

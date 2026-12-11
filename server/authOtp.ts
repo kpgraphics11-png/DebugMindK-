@@ -279,7 +279,43 @@ export function createEnvEmailSender(
     const smtp = normalizeSmtpConfig(env);
     const fromName = stripSurroundingQuotes(env.EMAIL_FROM_NAME) || smtp.fromName || 'DebugMind';
 
-    // 1. Primary: Resend HTTP API over HTTPS (works reliably on Render where outbound SMTP is blocked)
+    // 1. Primary: SMTP (works directly with Gmail + App Password or any custom SMTP server)
+    if (smtp.email && smtp.password) {
+      const transporter = nodemailer.createTransport({
+        host: smtp.host,
+        port: smtp.port,
+        secure: smtp.port === 465,
+        connectionTimeout: 10_000,
+        greetingTimeout: 10_000,
+        socketTimeout: 15_000,
+        auth: {
+          user: smtp.email,
+          pass: smtp.password,
+        },
+      });
+
+      try {
+        await transporter.sendMail({
+          from: `"${smtp.fromName}" <${smtp.email}>`,
+          to: message.to,
+          subject: message.subject,
+          text: message.text,
+          html: message.html,
+        });
+      } catch (err) {
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        if (/535|Username and Password not accepted|Invalid login|EAUTH/i.test(rawMsg)) {
+          throw new Error(
+            'SMTP login rejected. For Gmail, use a 16-character Google App Password in SMTP_APP_PASSWORD (with 2-Step Verification enabled), not your regular Gmail password.',
+          );
+        }
+        throw err;
+      }
+
+      return { mode: 'smtp' };
+    }
+
+    // 2. Fallback: Resend HTTP API (used if SMTP is not configured)
     const resendApiKey = stripSurroundingQuotes(env.RESEND_API_KEY || env.DEBUGMIND_EMAIL_API_KEY);
     if (resendApiKey) {
       const defaultResendFrom = `${fromName} <onboarding@resend.dev>`;
@@ -334,9 +370,7 @@ export function createEnvEmailSender(
       if (!response.ok) {
         if (response.status === 403 && /testing emails|verify a domain/i.test(parsedMsg)) {
           const ownerMatch = parsedMsg.match(/\(([^)@\s]+@[^)\s]+)\)/);
-          const ownerHint = ownerMatch
-            ? ` (${ownerMatch[1]})`
-            : '';
+          const ownerHint = ownerMatch ? ` (${ownerMatch[1]})` : '';
           throw new Error(
             `Resend free testing sender (onboarding@resend.dev) can only send OTPs to your own Resend account email${ownerHint}. Register/sign in with that email, or verify your custom domain on resend.com/domains and set RESEND_FROM.`,
           );
@@ -355,50 +389,14 @@ export function createEnvEmailSender(
       return { mode: 'resend' };
     }
 
-    // 2. Fallback: SMTP (for local / VPS environments where outbound SMTP ports are open)
-    if (smtp.email && smtp.password) {
-      const transporter = nodemailer.createTransport({
-        host: smtp.host,
-        port: smtp.port,
-        secure: smtp.port === 465,
-        connectionTimeout: 10_000,
-        greetingTimeout: 10_000,
-        socketTimeout: 15_000,
-        auth: {
-          user: smtp.email,
-          pass: smtp.password,
-        },
-      });
-
-      try {
-        await transporter.sendMail({
-          from: `"${smtp.fromName}" <${smtp.email}>`,
-          to: message.to,
-          subject: message.subject,
-          text: message.text,
-          html: message.html,
-        });
-      } catch (err) {
-        const rawMsg = err instanceof Error ? err.message : String(err);
-        if (/535|Username and Password not accepted|Invalid login|EAUTH/i.test(rawMsg)) {
-          throw new Error(
-            'SMTP login rejected. For Gmail, use a 16-character Google App Password in SMTP_APP_PASSWORD (with 2-Step Verification enabled), not your regular Gmail password.',
-          );
-        }
-        throw err;
-      }
-
-      return { mode: 'smtp' };
-    }
-
     // 3. Production without configured email provider -> fail explicitly
     if (env.NODE_ENV === 'production') {
       throw new Error(
-        'Email provider is not configured. Set RESEND_API_KEY (recommended for Render) or SMTP_EMAIL and SMTP_APP_PASSWORD.',
+        'Email provider is not configured. Set SMTP_EMAIL and SMTP_APP_PASSWORD (or RESEND_API_KEY).',
       );
     }
 
-    // 4. Local/preview mode when email secrets have not been added yet
+    // 4. Local/preview mode when SMTP secrets have not been added yet
     console.log(
       `[DebugMind Email Preview] To: ${message.to} | Subject: ${message.subject} | OTP: ${message.code ?? 'N/A'}`,
     );

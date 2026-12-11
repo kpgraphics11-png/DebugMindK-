@@ -314,14 +314,12 @@ test('normalizes SMTP host URLs, surrounding quotes, and Gmail app password spac
   assert.equal(cfg.port, 465);
 });
 
-test('createEnvEmailSender prioritizes Resend HTTP API over SMTP and sanitizes @gmail.com RESEND_FROM', async () => {
+test('createEnvEmailSender uses Resend HTTP API as fallback when SMTP is not configured and sanitizes @gmail.com RESEND_FROM', async () => {
   const calls: Array<{ url: string; init?: RequestInit }> = [];
   const sender = createEnvEmailSender(
     {
       RESEND_API_KEY: 're_test_12345',
       RESEND_FROM: 'parknovaserver@gmail.com',
-      SMTP_EMAIL: 'sender@gmail.com',
-      SMTP_APP_PASSWORD: 'abcd efgh ijkl mnop',
     },
     (async (url: string | URL | Request, init?: RequestInit) => {
       calls.push({ url: String(url), init });
