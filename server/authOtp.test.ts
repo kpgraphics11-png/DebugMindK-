@@ -314,11 +314,12 @@ test('normalizes SMTP host URLs, surrounding quotes, and Gmail app password spac
   assert.equal(cfg.port, 465);
 });
 
-test('createEnvEmailSender prioritizes Resend HTTP API over SMTP to avoid SMTP timeouts on Render', async () => {
+test('createEnvEmailSender prioritizes Resend HTTP API over SMTP and sanitizes @gmail.com RESEND_FROM', async () => {
   const calls: Array<{ url: string; init?: RequestInit }> = [];
   const sender = createEnvEmailSender(
     {
       RESEND_API_KEY: 're_test_12345',
+      RESEND_FROM: 'parknovaserver@gmail.com',
       SMTP_EMAIL: 'sender@gmail.com',
       SMTP_APP_PASSWORD: 'abcd efgh ijkl mnop',
     },
@@ -344,13 +345,46 @@ test('createEnvEmailSender prioritizes Resend HTTP API over SMTP to avoid SMTP t
   assert.equal(body.from, 'DebugMind <onboarding@resend.dev>');
   assert.deepEqual(body.to, ['student@example.com']);
 
+  // Custom unverified domain triggers automatic single retry with onboarding@resend.dev
+  const retryFroms: string[] = [];
+  const retrySender = createEnvEmailSender(
+    {
+      RESEND_API_KEY: 're_test_12345',
+      RESEND_FROM: 'DebugMind <noreply@unverified-example.com>',
+    },
+    (async (_url: string | URL | Request, init?: RequestInit) => {
+      const parsed = JSON.parse(String(init?.body)) as { from: string };
+      retryFroms.push(parsed.from);
+      if (parsed.from.includes('unverified-example.com')) {
+        return new Response(
+          JSON.stringify({ message: 'The unverified-example.com domain is not verified.' }),
+          { status: 403 },
+        );
+      }
+      return new Response(JSON.stringify({ id: 'email_retry_ok' }), { status: 200 });
+    }) as typeof fetch,
+  );
+  const retryRes = await retrySender({
+    to: 'owner@gmail.com',
+    subject: 'OTP',
+    text: '123456',
+    html: '<p>123456</p>',
+    code: '123456',
+    purpose: 'login',
+  });
+  assert.equal(retryRes.mode, 'resend');
+  assert.deepEqual(retryFroms, [
+    'DebugMind <noreply@unverified-example.com>',
+    'DebugMind <onboarding@resend.dev>',
+  ]);
+
   const restrictedSender = createEnvEmailSender(
     { RESEND_API_KEY: 're_test_12345' },
     (async () =>
       new Response(
         JSON.stringify({
           statusCode: 403,
-          message: 'You can only send testing emails to your own email address.',
+          message: 'You can only send testing emails to your own email address (kpgraphics11@gmail.com).',
         }),
         { status: 403 },
       )) as typeof fetch,
@@ -365,9 +399,10 @@ test('createEnvEmailSender prioritizes Resend HTTP API over SMTP to avoid SMTP t
         code: '123456',
         purpose: 'register',
       }),
-    /onboarding@resend\.dev.*RESEND_FROM/,
+    /onboarding@resend\.dev.*kpgraphics11@gmail\.com/,
   );
 });
+
 
 
 

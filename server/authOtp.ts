@@ -237,6 +237,40 @@ export function normalizeSmtpConfig(env: NodeJS.ProcessEnv) {
   return { email, password, host, port, fromName };
 }
 
+const CONSUMER_EMAIL_DOMAINS = new Set([
+  'gmail.com',
+  'googlemail.com',
+  'yahoo.com',
+  'yahoo.in',
+  'outlook.com',
+  'hotmail.com',
+  'live.com',
+  'msn.com',
+  'icloud.com',
+  'me.com',
+  'aol.com',
+  'proton.me',
+  'protonmail.com',
+  'rediffmail.com',
+]);
+
+export function resolveResendFrom(rawFrom: string | undefined, fromName: string): string {
+  const defaultFrom = `${fromName} <onboarding@resend.dev>`;
+  const candidate = stripSurroundingQuotes(rawFrom);
+  if (!candidate) return defaultFrom;
+
+  const angleMatch = candidate.match(/<([^>]+)>/);
+  const address = (angleMatch ? angleMatch[1] : candidate).trim().toLowerCase();
+  const atIdx = address.lastIndexOf('@');
+  if (atIdx <= 0 || atIdx === address.length - 1) return defaultFrom;
+
+  const domain = address.slice(atIdx + 1);
+  if (CONSUMER_EMAIL_DOMAINS.has(domain)) {
+    return defaultFrom;
+  }
+  return candidate;
+}
+
 export function createEnvEmailSender(
   env: NodeJS.ProcessEnv = process.env,
   fetchFn: typeof fetch = fetch,
@@ -248,41 +282,68 @@ export function createEnvEmailSender(
     // 1. Primary: Resend HTTP API over HTTPS (works reliably on Render where outbound SMTP is blocked)
     const resendApiKey = stripSurroundingQuotes(env.RESEND_API_KEY || env.DEBUGMIND_EMAIL_API_KEY);
     if (resendApiKey) {
-      const resendFrom =
-        stripSurroundingQuotes(env.RESEND_FROM || env.DEBUGMIND_EMAIL_FROM) ||
-        `${fromName} <onboarding@resend.dev>`;
+      const defaultResendFrom = `${fromName} <onboarding@resend.dev>`;
+      const resendFrom = resolveResendFrom(
+        env.RESEND_FROM || env.DEBUGMIND_EMAIL_FROM,
+        fromName,
+      );
 
-      const response = await fetchFn('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${resendApiKey}`,
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          'User-Agent': 'DebugMind/1.0',
-        },
-        signal: AbortSignal.timeout(10_000),
-        body: JSON.stringify({
-          from: resendFrom,
-          to: [message.to],
-          subject: message.subject,
-          text: message.text,
-          html: message.html,
-        }),
-      });
+      const postToResend = (fromHeader: string) =>
+        fetchFn('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${resendApiKey}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            'User-Agent': 'DebugMind/1.0',
+          },
+          signal: AbortSignal.timeout(10_000),
+          body: JSON.stringify({
+            from: fromHeader,
+            to: [message.to],
+            subject: message.subject,
+            text: message.text,
+            html: message.html,
+          }),
+        });
 
-      if (!response.ok) {
-        const rawText = await response.text();
-        let parsedMsg = rawText;
+      const parseResendError = async (res: Response): Promise<string> => {
+        const rawText = await res.text();
         try {
           const json = JSON.parse(rawText) as { message?: string };
-          if (json?.message) parsedMsg = json.message;
+          if (json?.message) return json.message;
         } catch {
           // Keep raw response text when not JSON
         }
+        return rawText;
+      };
 
+      let response = await postToResend(resendFrom);
+      let parsedMsg = response.ok ? '' : await parseResendError(response);
+
+      if (
+        !response.ok &&
+        response.status === 403 &&
+        resendFrom !== defaultResendFrom &&
+        /domain is not verified|verify your domain/i.test(parsedMsg)
+      ) {
+        response = await postToResend(defaultResendFrom);
+        parsedMsg = response.ok ? '' : await parseResendError(response);
+      }
+
+      if (!response.ok) {
         if (response.status === 403 && /testing emails|verify a domain/i.test(parsedMsg)) {
+          const ownerMatch = parsedMsg.match(/\(([^)@\s]+@[^)\s]+)\)/);
+          const ownerHint = ownerMatch
+            ? ` (${ownerMatch[1]})`
+            : '';
           throw new Error(
-            'Resend free testing sender (onboarding@resend.dev) can only send to your own Resend account email. Register/login with your Resend email, or verify a domain in Resend and set RESEND_FROM.',
+            `Resend free testing sender (onboarding@resend.dev) can only send OTPs to your own Resend account email${ownerHint}. Register/sign in with that email, or verify your custom domain on resend.com/domains and set RESEND_FROM.`,
+          );
+        }
+        if (response.status === 403 && /domain is not verified|verify your domain/i.test(parsedMsg)) {
+          throw new Error(
+            'RESEND_FROM uses an unverified domain. Remove RESEND_FROM or set it to "DebugMind <onboarding@resend.dev>".',
           );
         }
         if (response.status === 401 || /api key is invalid/i.test(parsedMsg)) {
