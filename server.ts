@@ -5,7 +5,6 @@ import os from 'node:os';
 import path from 'node:path';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { createServer as createViteServer } from 'vite';
 import {
   createAuthError,
   createAuthService,
@@ -281,6 +280,7 @@ function computeStreakDays(userId: number): number {
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/health', (_req, res) => {
@@ -922,6 +922,7 @@ async function startServer() {
   const httpServer = http.createServer(app);
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
     const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
       server: {
@@ -955,6 +956,9 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
+    app.all('/api/*', (_req, res) => {
+      res.status(404).json({ detail: 'API endpoint not found.' });
+    });
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {

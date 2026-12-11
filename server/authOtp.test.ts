@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import {
   createAuthService,
+  createEnvEmailSender,
   normalizeSmtpConfig,
   normalizeSmtpHost,
   OTP_LIFETIME_SECONDS,
@@ -312,4 +313,59 @@ test('normalizes SMTP host URLs, surrounding quotes, and Gmail app password spac
   assert.equal(cfg.password, 'abcdefghijklmnop');
   assert.equal(cfg.port, 465);
 });
+
+test('createEnvEmailSender uses Resend HTTP API as fallback when SMTP is not configured', async () => {
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  const sender = createEnvEmailSender(
+    {
+      RESEND_API_KEY: 're_test_12345',
+    },
+    (async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), init });
+      return new Response(JSON.stringify({ id: 'email_123' }), { status: 200 });
+    }) as typeof fetch,
+  );
+
+  const res = await sender({
+    to: 'student@example.com',
+    subject: 'Verify your DebugMind account — OTP: 123456',
+    text: 'Your code is 123456',
+    html: '<p>Your code is <b>123456</b></p>',
+    code: '123456',
+    purpose: 'register',
+  });
+
+  assert.equal(res.mode, 'resend');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://api.resend.com/emails');
+  const body = JSON.parse(String(calls[0].init?.body));
+  assert.equal(body.from, 'DebugMind <onboarding@resend.dev>');
+  assert.deepEqual(body.to, ['student@example.com']);
+
+  const restrictedSender = createEnvEmailSender(
+    { RESEND_API_KEY: 're_test_12345' },
+    (async () =>
+      new Response(
+        JSON.stringify({
+          statusCode: 403,
+          message: 'You can only send testing emails to your own email address.',
+        }),
+        { status: 403 },
+      )) as typeof fetch,
+  );
+  await assert.rejects(
+    () =>
+      restrictedSender({
+        to: 'other@example.com',
+        subject: 'OTP',
+        text: '123456',
+        html: '<p>123456</p>',
+        code: '123456',
+        purpose: 'register',
+      }),
+    /onboarding@resend\.dev.*RESEND_FROM/,
+  );
+});
+
+
 

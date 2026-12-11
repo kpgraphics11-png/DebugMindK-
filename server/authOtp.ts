@@ -47,8 +47,10 @@ export interface EmailMessage {
   purpose: OtpPurpose | 'login_alert';
 }
 
+export type EmailDeliveryMode = 'smtp' | 'resend' | 'preview';
+
 export interface EmailDeliveryResult {
-  mode: 'smtp' | 'resend' | 'preview';
+  mode: EmailDeliveryMode;
   previewCode?: string;
 }
 
@@ -235,9 +237,13 @@ export function normalizeSmtpConfig(env: NodeJS.ProcessEnv) {
   return { email, password, host, port, fromName };
 }
 
-export function createEnvEmailSender(env: NodeJS.ProcessEnv = process.env): EmailSender {
+export function createEnvEmailSender(
+  env: NodeJS.ProcessEnv = process.env,
+  fetchFn: typeof fetch = fetch,
+): EmailSender {
   return async (message: EmailMessage): Promise<EmailDeliveryResult> => {
     const smtp = normalizeSmtpConfig(env);
+    const fromName = stripSurroundingQuotes(env.EMAIL_FROM_NAME) || smtp.fromName || 'DebugMind';
 
     // 1. Primary: SMTP (works directly with Gmail + App Password or any custom SMTP server)
     if (smtp.email && smtp.password) {
@@ -275,11 +281,14 @@ export function createEnvEmailSender(env: NodeJS.ProcessEnv = process.env): Emai
       return { mode: 'smtp' };
     }
 
-    // 2. Fallback: Resend API
-    const resendApiKey = env.DEBUGMIND_EMAIL_API_KEY?.trim();
-    const resendFrom = env.DEBUGMIND_EMAIL_FROM?.trim();
-    if (resendApiKey && resendFrom) {
-      const response = await fetch('https://api.resend.com/emails', {
+    // 2. Fallback: Resend HTTP API (if SMTP is not configured)
+    const resendApiKey = stripSurroundingQuotes(env.RESEND_API_KEY || env.DEBUGMIND_EMAIL_API_KEY);
+    if (resendApiKey) {
+      const resendFrom =
+        stripSurroundingQuotes(env.RESEND_FROM || env.DEBUGMIND_EMAIL_FROM) ||
+        `${fromName} <onboarding@resend.dev>`;
+
+      const response = await fetchFn('https://api.resend.com/emails', {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${resendApiKey}`,
@@ -287,6 +296,7 @@ export function createEnvEmailSender(env: NodeJS.ProcessEnv = process.env): Emai
           Accept: 'application/json',
           'User-Agent': 'DebugMind/1.0',
         },
+        signal: AbortSignal.timeout(10_000),
         body: JSON.stringify({
           from: resendFrom,
           to: [message.to],
@@ -297,8 +307,24 @@ export function createEnvEmailSender(env: NodeJS.ProcessEnv = process.env): Emai
       });
 
       if (!response.ok) {
-        const details = await response.text();
-        throw new Error(`Email provider HTTP error ${response.status}: ${details}`);
+        const rawText = await response.text();
+        let parsedMsg = rawText;
+        try {
+          const json = JSON.parse(rawText) as { message?: string };
+          if (json?.message) parsedMsg = json.message;
+        } catch {
+          // Keep raw response text when not JSON
+        }
+
+        if (response.status === 403 && /testing emails|verify a domain/i.test(parsedMsg)) {
+          throw new Error(
+            'Resend free testing sender (onboarding@resend.dev) can only send to your own Resend account email. Register/login with your Resend email, or verify a domain in Resend and set RESEND_FROM.',
+          );
+        }
+        if (response.status === 401 || /api key is invalid/i.test(parsedMsg)) {
+          throw new Error('Resend API key is invalid. Please check RESEND_API_KEY in Environment Variables.');
+        }
+        throw new Error(`Resend error (${response.status}): ${parsedMsg}`);
       }
 
       return { mode: 'resend' };
@@ -307,7 +333,7 @@ export function createEnvEmailSender(env: NodeJS.ProcessEnv = process.env): Emai
     // 3. Production without configured email provider -> fail explicitly
     if (env.NODE_ENV === 'production') {
       throw new Error(
-        'Email provider is not configured. Set SMTP_EMAIL and SMTP_APP_PASSWORD (or DEBUGMIND_EMAIL_API_KEY and DEBUGMIND_EMAIL_FROM).',
+        'Email provider is not configured. Set SMTP_EMAIL and SMTP_APP_PASSWORD (or RESEND_API_KEY).',
       );
     }
 
@@ -353,7 +379,7 @@ export interface VerificationRequiredResult {
   email: string;
   purpose: OtpPurpose;
   message: string;
-  delivery_mode: 'smtp' | 'resend' | 'preview';
+  delivery_mode: EmailDeliveryMode;
   preview_otp?: string;
 }
 
