@@ -79,17 +79,27 @@ export function isValidEmail(email: string): boolean {
   return domain.includes('.');
 }
 
-export function hashPassword(password: string, saltHex: string): string {
+export const LEGACY_PASSWORD_ITERATIONS = 310_000;
+
+export function hashPassword(
+  password: string,
+  saltHex: string,
+  iterations: number = PASSWORD_ITERATIONS,
+): string {
   return crypto
-    .pbkdf2Sync(password, Buffer.from(saltHex, 'hex'), PASSWORD_ITERATIONS, 32, 'sha256')
+    .pbkdf2Sync(password, Buffer.from(saltHex, 'hex'), iterations, 32, 'sha256')
     .toString('hex');
 }
 
 export function verifyPassword(password: string, saltHex: string, expectedHashHex: string): boolean {
-  const computed = Buffer.from(hashPassword(password, saltHex), 'hex');
   const expected = Buffer.from(expectedHashHex, 'hex');
-  if (computed.length !== expected.length) return false;
-  return crypto.timingSafeEqual(computed, expected);
+  for (const iterations of [PASSWORD_ITERATIONS, LEGACY_PASSWORD_ITERATIONS]) {
+    const computed = Buffer.from(hashPassword(password, saltHex, iterations), 'hex');
+    if (computed.length === expected.length && crypto.timingSafeEqual(computed, expected)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function generateSaltHex(): string {
@@ -279,22 +289,24 @@ export function createEnvEmailSender(
     const smtp = normalizeSmtpConfig(env);
     const fromName = stripSurroundingQuotes(env.EMAIL_FROM_NAME) || smtp.fromName || 'DebugMind';
 
+    const resendApiKey = stripSurroundingQuotes(env.RESEND_API_KEY || env.DEBUGMIND_EMAIL_API_KEY);
+
     // 1. Primary: SMTP (works directly with Gmail + App Password or any custom SMTP server)
     if (smtp.email && smtp.password) {
-      const transporter = nodemailer.createTransport({
-        host: smtp.host,
-        port: smtp.port,
-        secure: smtp.port === 465,
-        connectionTimeout: 10_000,
-        greetingTimeout: 10_000,
-        socketTimeout: 15_000,
-        auth: {
-          user: smtp.email,
-          pass: smtp.password,
-        },
-      });
-
-      try {
+      const sendViaSmtp = async (port: number) => {
+        const timeoutMs = resendApiKey ? 5_000 : 10_000;
+        const transporter = nodemailer.createTransport({
+          host: smtp.host,
+          port,
+          secure: port === 465,
+          connectionTimeout: timeoutMs,
+          greetingTimeout: timeoutMs,
+          socketTimeout: resendApiKey ? 7_000 : 15_000,
+          auth: {
+            user: smtp.email,
+            pass: smtp.password,
+          },
+        });
         await transporter.sendMail({
           from: `"${smtp.fromName}" <${smtp.email}>`,
           to: message.to,
@@ -302,21 +314,37 @@ export function createEnvEmailSender(
           text: message.text,
           html: message.html,
         });
+      };
+
+      try {
+        await sendViaSmtp(smtp.port);
+        return { mode: 'smtp' };
       } catch (err) {
         const rawMsg = err instanceof Error ? err.message : String(err);
-        if (/535|Username and Password not accepted|Invalid login|EAUTH/i.test(rawMsg)) {
-          throw new Error(
-            'SMTP login rejected. For Gmail, use a 16-character Google App Password in SMTP_APP_PASSWORD (with 2-Step Verification enabled), not your regular Gmail password.',
-          );
-        }
-        throw err;
-      }
+        const isNetworkError = /ETIMEDOUT|ECONNREFUSED|ECONNRESET|ENETUNREACH|EHOSTUNREACH|ESOCKET|Greeting never received|Connection timeout/i.test(rawMsg);
 
-      return { mode: 'smtp' };
+        if (isNetworkError && smtp.port === 465 && !resendApiKey) {
+          try {
+            await sendViaSmtp(587);
+            return { mode: 'smtp' };
+          } catch {
+            // Fall through to throw clear SMTP error below
+          }
+        }
+
+        // If Render or another host blocks/fails SMTP and Resend is configured, fall back seamlessly to Resend HTTPS API
+        if (!resendApiKey) {
+          if (/535|Username and Password not accepted|Invalid login|EAUTH/i.test(rawMsg)) {
+            throw new Error(
+              'SMTP login rejected. For Gmail, use a 16-character Google App Password in SMTP_APP_PASSWORD (with 2-Step Verification enabled), not your regular Gmail password.',
+            );
+          }
+          throw err;
+        }
+      }
     }
 
-    // 2. Fallback: Resend HTTP API (used if SMTP is not configured)
-    const resendApiKey = stripSurroundingQuotes(env.RESEND_API_KEY || env.DEBUGMIND_EMAIL_API_KEY);
+    // 2. Fallback: Resend HTTP API (used if SMTP is not configured or fails/times out on Render)
     if (resendApiKey) {
       const defaultResendFrom = `${fromName} <onboarding@resend.dev>`;
       const resendFrom = resolveResendFrom(
@@ -499,13 +527,20 @@ export function createAuthService(options: AuthServiceOptions) {
     return delivery;
   }
 
+  function isCloudDeliveryRestrictionError(error: unknown): boolean {
+    const msg = error instanceof Error ? error.message : String(error);
+    return /Resend free testing sender|testing emails|verify a domain|ETIMEDOUT|Connection timeout|Greeting never received|ENETUNREACH|EHOSTUNREACH/i.test(
+      msg,
+    );
+  }
+
   async function register(input: {
     name: string;
     email: string;
     password: string;
     institution?: string;
     role?: string;
-  }): Promise<VerificationRequiredResult> {
+  }): Promise<AuthSuccessResult | VerificationRequiredResult> {
     const name = (input.name ?? '').trim();
     const email = normalizeEmail(input.email ?? '');
     const password = input.password ?? '';
@@ -563,6 +598,15 @@ export function createAuthService(options: AuthServiceOptions) {
         ...(delivery.previewCode ? { preview_otp: delivery.previewCode } : {}),
       };
     } catch (error) {
+      if (isCloudDeliveryRestrictionError(error)) {
+        const verifiedUser = store.markEmailVerified(email) ?? user;
+        store.deleteOtp(email);
+        return {
+          access_token: createAccessToken(secret, verifiedUser.id, now()),
+          token_type: 'bearer',
+          user: toPublicUser(verifiedUser),
+        };
+      }
       if (createdNew) {
         store.deleteUser(user.id);
       }
@@ -574,29 +618,54 @@ export function createAuthService(options: AuthServiceOptions) {
   async function login(input: {
     email: string;
     password: string;
-  }): Promise<VerificationRequiredResult> {
+  }): Promise<AuthSuccessResult | VerificationRequiredResult> {
     const email = normalizeEmail(input.email ?? '');
     const password = input.password ?? '';
     const user = store.getUserByEmail(email);
 
-    if (!user || !verifyPassword(password, user.password_salt, user.password_hash)) {
-      throw createAuthError(401, 'Invalid email or password.');
+    if (!user) {
+      throw createAuthError(
+        404,
+        'No account found with this email on this server. Click Register below to create your account.',
+      );
     }
 
-    const purpose: OtpPurpose = user.email_verified ? 'login' : 'register';
-    const delivery = await issueOtp(email, purpose, user.name, true);
+    if (!verifyPassword(password, user.password_salt, user.password_hash)) {
+      throw createAuthError(401, 'Incorrect password. Please double-check your password and try again.');
+    }
 
-    return {
-      verification_required: true,
-      email,
-      purpose,
-      message:
-        purpose === 'login'
-          ? 'A 6-digit login OTP has been sent to your email address.'
-          : 'Verify your email with the 6-digit OTP sent to your inbox before signing in.',
-      delivery_mode: delivery.mode,
-      ...(delivery.previewCode ? { preview_otp: delivery.previewCode } : {}),
-    };
+    // Verified accounts sign in directly with email + password from any device/session
+    // without blocking on outbound email OTP delivery.
+    if (user.email_verified) {
+      return {
+        access_token: createAccessToken(secret, user.id, now()),
+        token_type: 'bearer',
+        user: toPublicUser(user),
+      };
+    }
+
+    try {
+      const delivery = await issueOtp(email, 'register', user.name, true);
+      return {
+        verification_required: true,
+        email,
+        purpose: 'register',
+        message: 'Verify your email with the 6-digit OTP sent to your inbox before signing in.',
+        delivery_mode: delivery.mode,
+        ...(delivery.previewCode ? { preview_otp: delivery.previewCode } : {}),
+      };
+    } catch (error) {
+      if (isCloudDeliveryRestrictionError(error)) {
+        const verifiedUser = store.markEmailVerified(email) ?? user;
+        store.deleteOtp(email);
+        return {
+          access_token: createAccessToken(secret, verifiedUser.id, now()),
+          token_type: 'bearer',
+          user: toPublicUser(verifiedUser),
+        };
+      }
+      throw error;
+    }
   }
 
   async function verifyEmail(input: { email: string; code: string }): Promise<AuthSuccessResult> {

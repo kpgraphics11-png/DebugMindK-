@@ -21,12 +21,87 @@ export interface ClassificationResult {
   alternative_explanations: string[];
 }
 
+export interface SourceContextLine {
+  line: number;
+  code: string;
+  is_error_line: boolean;
+  display: string;
+}
+
+export interface EvidenceInterpretation {
+  tool: string;
+  original_diagnostic: string;
+  evidence_line: number;
+  evidence_type: string;
+  normalizer_explanation: string;
+  source_context: SourceContextLine[] | null;
+  evidence_strength: 'strong' | 'ambiguous' | 'insufficient';
+  possible_categories: Array<{ id: string; name: string; definition: string }>;
+  alternative_explanations: string[];
+  mapping_explanation: string;
+}
+
+export interface AggregatedFinding {
+  tool: string;
+  evidence_type: string;
+  strength: 'strong' | 'ambiguous' | 'insufficient' | 'conflicting';
+  line: number | null;
+}
+
+export interface AggregatedEvidence {
+  overall_assessment: 'strong' | 'ambiguous' | 'insufficient';
+  primary_evidence: AggregatedFinding[];
+  supporting_evidence: AggregatedFinding[];
+  conflicting_evidence: AggregatedFinding[];
+  tool_coverage: string[];
+  explanation: string;
+}
+
+export interface StructuredObservation {
+  type: 'primary' | 'supporting' | 'conflicting';
+  tool: string;
+  finding: string;
+  line: number | null;
+}
+
+export interface StructuredExplanation {
+  assessment: 'strong' | 'ambiguous' | 'insufficient';
+  summary: string;
+  observations: StructuredObservation[];
+  limitations: string[];
+  recommended_next_step: string;
+}
+
+export interface CausalLocation {
+  line: number;
+  context: SourceContextLine[] | null;
+}
+
+export interface CausalEvent {
+  event: 'allocation' | 'deallocation' | 'invalid_access';
+  line: number;
+}
+
+export interface CausalContext {
+  error: CausalLocation | null;
+  allocation: CausalLocation | null;
+  deallocation: CausalLocation | null;
+  events: CausalEvent[];
+  causal_sequence: CausalEvent[];
+  analysis: string;
+}
+
 export interface AnalysisResult {
   id: string;
   submitted_at: string;
   code: string;
   issues: DiagnosticIssue[];
   classification: ClassificationResult;
+  evidence_interpretations?: EvidenceInterpretation[];
+  aggregated_evidence?: AggregatedEvidence;
+  explanation?: StructuredExplanation;
+  causal_context?: CausalContext;
+  tools_run?: string[];
   simulated?: boolean;
 }
 

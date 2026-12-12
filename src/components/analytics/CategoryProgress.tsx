@@ -8,6 +8,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { getMisconception } from '@/constants/misconceptions';
 import { useApp } from '@/context/AppContext';
 
 export interface CategoryDatum {
@@ -50,11 +51,12 @@ export function CategoryProgress({
   return (
     <div style={{ width: '100%', height }}>
       <ResponsiveContainer width="100%" height="100%">
-        <BarChart data={data} margin={{ top: 8, right: 12, left: -12, bottom: 4 }}>
+        <BarChart data={data} margin={{ top: 8, right: 8, left: -14, bottom: 4 }}>
           <CartesianGrid strokeDasharray="3 3" stroke={isLight ? '#e2e8f0' : '#1b2740'} vertical={false} />
           <XAxis
             dataKey="category"
-            tick={{ fill: isLight ? '#475569' : '#94a3b8', fontSize: 11 }}
+            interval={0}
+            tick={{ fill: isLight ? '#475569' : '#94a3b8', fontSize: 10 }}
             axisLine={{ stroke: isLight ? '#e2e8f0' : '#1b2740' }}
             tickLine={false}
           />
@@ -74,9 +76,14 @@ export function CategoryProgress({
               color: isLight ? '#0f172a' : '#e2e8f0',
               fontSize: 12,
             }}
+            labelFormatter={(label) => {
+              const id = String(label ?? '');
+              const meta = getMisconception(id);
+              return meta ? `${id} · ${meta.name}` : id;
+            }}
             formatter={(value: unknown) => [`${value}${suffix}`, mode === 'accuracy' ? 'Accuracy' : 'Count']}
           />
-          <Bar dataKey="value" radius={[6, 6, 0, 0]} maxBarSize={38}>
+          <Bar dataKey="value" radius={[5, 5, 0, 0]} maxBarSize={24} isAnimationActive={false}>
             {data.map((entry) => (
               <Cell key={entry.category} fill={getBarColor(entry.value)} />
             ))}

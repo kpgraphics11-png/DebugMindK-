@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { BookOpen, Play, ShieldAlert, Trash2 } from 'lucide-react';
+import { BookOpen, Check, Copy, Play, RotateCcw, ShieldAlert, Trash2 } from 'lucide-react';
 import type { AnalysisResult, PipelineStage } from '@/types';
 import { analyzeCode, createStages } from '@/services/analysisService';
 import { IS_MOCK_MODE } from '@/services/api';
@@ -39,8 +39,8 @@ export function CodeAnalyzer() {
   const [phase, setPhase] = useState<Phase>('idle');
   const [result, setResult] = useState<AnalysisResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string>('');
+  const [copied, setCopied] = useState(false);
 
-  // Keep the draft between sessions; accept code handed over from AI Diagnosis.
   useEffect(() => {
     try {
       localStorage.setItem(CODE_STORAGE_KEY, code);
@@ -59,10 +59,17 @@ export function CodeAnalyzer() {
     }
   }, [location.state, location.pathname, navigate]);
 
-  const loadSample = () => {
-    const sample = SAMPLE_CODES.find((s) => s.id === sampleId);
+  const loadSample = (selectedId: string = sampleId) => {
+    const sample = SAMPLE_CODES.find((s) => s.id === selectedId);
     if (!sample) return;
     setCode(sample.code);
+    setPhase('idle');
+    setResult(null);
+  };
+
+  const resetDefault = () => {
+    setSampleId('');
+    setCode(DEFAULT_CODE);
     setPhase('idle');
     setResult(null);
   };
@@ -71,6 +78,17 @@ export function CodeAnalyzer() {
     setCode('');
     setPhase('idle');
     setResult(null);
+  };
+
+  const copyCode = async () => {
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Ignore clipboard failures in restricted environments
+    }
   };
 
   const runAnalysis = async () => {
@@ -91,21 +109,16 @@ export function CodeAnalyzer() {
   };
 
   const viewDiagnosis = () => navigate('/diagnosis');
+  const lineCount = code ? code.split('\n').length : 0;
 
   return (
     <div className="space-y-6">
-      {/* Mock-mode honesty banner */}
       {IS_MOCK_MODE && (
         <div className="flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/[0.06] p-4">
           <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
           <p className="text-sm leading-relaxed text-amber-200/90">
             <span className="font-semibold text-amber-300">Mock mode.</span> GCC, Clang-Tidy, UBSan
-            and ASan are <span className="font-medium">simulated locally</span> — no real toolchain
-            runs and no real AI model is queried. Set{' '}
-            <code className="rounded bg-navy-900 px-1.5 py-0.5 font-mono text-xs text-amber-300">
-              VITE_API_BASE_URL
-            </code>{' '}
-            to connect the Python backend for real diagnostics and classification.
+            and ASan are <span className="font-medium">simulated locally</span>.
           </p>
         </div>
       )}
@@ -115,9 +128,12 @@ export function CodeAnalyzer() {
         <div className="flex flex-wrap items-center gap-2 border-b border-navy-700/70 px-3 py-2.5 sm:px-4">
           <span className="inline-flex items-center gap-1.5 rounded-md border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[11px] font-semibold text-cyan-300">
             <span className="h-1.5 w-1.5 rounded-full bg-cyan-400" />
-            C++
+            C++17
           </span>
           <span className="font-mono text-xs text-slate-400">main.cpp</span>
+          <span className="hidden font-mono text-[11px] text-slate-500 sm:inline">
+            · {lineCount} lines · {code.length}/20000 chars
+          </span>
 
           <div className="ml-auto flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
@@ -126,11 +142,15 @@ export function CodeAnalyzer() {
             </span>
             <select
               value={sampleId}
-              onChange={(e) => setSampleId(e.target.value)}
-              className="input-field w-auto max-w-[220px] py-1.5 text-xs"
+              onChange={(e) => {
+                const next = e.target.value;
+                setSampleId(next);
+                if (next) loadSample(next);
+              }}
+              className="input-field w-auto max-w-[240px] py-1.5 text-xs"
               aria-label="Choose a sample program"
             >
-              <option value="">Select a sample…</option>
+              <option value="">Select a sample (M1–M18)…</option>
               {SAMPLE_CODES.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.label}
@@ -139,21 +159,32 @@ export function CodeAnalyzer() {
             </select>
             <button
               type="button"
-              onClick={loadSample}
-              disabled={!sampleId}
-              className="btn-secondary px-3 py-1.5 text-xs"
+              onClick={() => void copyCode()}
+              disabled={!code}
+              className="btn-secondary px-2.5 py-1.5 text-xs"
+              title="Copy C++ code"
             >
-              Load
+              {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+              <span className="hidden sm:inline">{copied ? 'Copied' : 'Copy'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={resetDefault}
+              className="btn-secondary px-2.5 py-1.5 text-xs"
+              title="Reset to Hello World"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Reset</span>
             </button>
             <button
               type="button"
               onClick={clearCode}
               disabled={!code}
-              className="btn-secondary px-3 py-1.5 text-xs"
+              className="btn-secondary px-2.5 py-1.5 text-xs"
               title="Clear the editor"
             >
               <Trash2 className="h-3.5 w-3.5" />
-              Clear
+              <span className="hidden sm:inline">Clear</span>
             </button>
             <button
               type="button"
@@ -194,8 +225,8 @@ export function CodeAnalyzer() {
       {phase === 'idle' && (
         <div className="card p-4">
           <p className="text-sm text-slate-400">
-            Write or paste C++ code above, load one of the misconception samples, then press{' '}
-            <Badge tone="cyan">Analyze Code</Badge> to run the diagnostic pipeline.
+            Write or paste C++ code above, pick any sample across <span className="font-medium text-slate-300">M1–M18</span>, then press{' '}
+            <Badge tone="cyan">Analyze Code</Badge> to run GCC syntax verification, static analysis, and misconception diagnosis.
           </p>
         </div>
       )}

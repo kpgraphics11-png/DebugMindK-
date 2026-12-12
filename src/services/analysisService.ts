@@ -4,10 +4,10 @@ import { emitProgressUpdated } from './progressEvents';
 
 export function createStages(): PipelineStage[] {
   return [
-    { id: 'gcc', label: 'GCC Compiler Check', detail: 'Syntax, types, and -Wuninitialized warnings', status: 'pending' },
-    { id: 'clang', label: 'Clang-Tidy Static Analysis', detail: 'Control-flow and type conversion diagnostics', status: 'pending' },
-    { id: 'sanitizers', label: 'ASan & UBSan Signals', detail: 'Memory lifetime, bounds, and undefined behavior', status: 'pending' },
-    { id: 'classifier', label: 'AI Misconception Classifier', detail: 'Mapping evidence to M1–M8 taxonomy', status: 'pending' },
+    { id: 'gcc', label: 'GCC Compiler Check', detail: 'Syntax, types, and -Wuninitialized / -Wconversion warnings', status: 'pending' },
+    { id: 'clang', label: 'Static & Control-Flow Scan', detail: 'Clang-Tidy, Cppcheck, and M9–M18 pattern heuristics', status: 'pending' },
+    { id: 'sanitizers', label: 'Evidence Normalization & Causal Context', detail: 'Negation filtering, allocation/deallocation timeline, and bounds checks', status: 'pending' },
+    { id: 'classifier', label: 'AI Misconception Classifier', detail: 'Mapping aggregated evidence across M1–M18 taxonomy', status: 'pending' },
   ];
 }
 

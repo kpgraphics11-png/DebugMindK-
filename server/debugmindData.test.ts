@@ -9,7 +9,17 @@ import {
 } from './debugmindData.ts';
 import { buildDeterministicCodingoAnswer, type CodingoContextData } from './codingoEngine.ts';
 
-test('QUESTION_BANK provides at least 2 distinct questions for every category and difficulty', () => {
+test('TAXONOMY covers all 18 categories M1-M18 with teaching goals and examples', () => {
+  assert.equal(TAXONOMY.length, 18);
+  for (let i = 1; i <= 18; i += 1) {
+    const cat = TAXONOMY.find((c) => c.id === `M${i}`);
+    assert.ok(cat, `Missing category M${i}`);
+    assert.ok(cat.teaching_goal.length > 0);
+    assert.ok(cat.examples.length > 0);
+  }
+});
+
+test('QUESTION_BANK provides at least 2 distinct questions for every category (M1-M18) and difficulty', () => {
   const difficulties: Array<'Easy' | 'Medium' | 'Hard'> = ['Easy', 'Medium', 'Hard'];
   for (const cat of TAXONOMY) {
     for (const diff of difficulties) {
@@ -23,7 +33,7 @@ test('QUESTION_BANK provides at least 2 distinct questions for every category an
   }
 });
 
-test('evaluatePracticeAnswer validates exact and equivalent answers safely', () => {
+test('evaluatePracticeAnswer validates exact, code-operator, and symbolic answers safely', () => {
   const m1 = QUESTION_BANK.find((q) => q.id === 'm1-e-1')!;
   assert.equal(evaluatePracticeAnswer(m1, 'undefined behavior'), true);
   assert.equal(evaluatePracticeAnswer(m1, 'This causes Undefined Behavior!'), true);
@@ -39,9 +49,18 @@ test('evaluatePracticeAnswer validates exact and equivalent answers safely', () 
   assert.equal(evaluatePracticeAnswer(m3del, 'delete []'), true);
   assert.equal(evaluatePracticeAnswer(m3del, 'delete'), false);
 
-  const m2uaf = QUESTION_BANK.find((q) => q.id === 'm2-e-2')!;
-  assert.equal(evaluatePracticeAnswer(m2uaf, 'use after free'), true);
-  assert.equal(evaluatePracticeAnswer(m2uaf, 'use-after-free'), true);
+  const m11And = QUESTION_BANK.find((q) => q.id === 'm11-e-1')!;
+  assert.equal(evaluatePracticeAnswer(m11And, '&&'), true);
+  assert.equal(evaluatePracticeAnswer(m11And, 'and'), true);
+  assert.equal(evaluatePracticeAnswer(m11And, '||'), false);
+
+  const m13Ref = QUESTION_BANK.find((q) => q.id === 'm13-h-1')!;
+  assert.equal(evaluatePracticeAnswer(m13Ref, 'int& value'), true);
+  assert.equal(evaluatePracticeAnswer(m13Ref, 'int &value'), true);
+
+  const m18Term = QUESTION_BANK.find((q) => q.id === 'm18-h-1')!;
+  assert.equal(evaluatePracticeAnswer(m18Term, "'\\0'"), true);
+  assert.equal(evaluatePracticeAnswer(m18Term, 'null terminator'), true);
 });
 
 test('parseGccDiagnostics parses GCC syntax errors and misconception warnings cleanly', () => {
@@ -59,21 +78,38 @@ test('parseGccDiagnostics parses GCC syntax errors and misconception warnings cl
   assert.equal(parsed[1].severity, 'high');
 });
 
-test('analyzeCppSource catches both C++ syntax errors via g++ and M1-M8 misconceptions', () => {
+test('analyzeCppSource catches syntax errors, M1-M18 misconceptions, and builds causal/evidence output', () => {
   const syntaxBroken = '#include <iostream>\nint main() {\n    int x = 5\n    return 0;\n}';
   const syntaxRes = analyzeCppSource(syntaxBroken);
   assert.ok(syntaxRes.issues.length >= 1, 'Expected GCC syntax error to be reported');
   assert.equal(syntaxRes.classification.category_name, 'Compilation Error');
 
-  const nullPtrRes = analyzeCppSource('#include <iostream>\nint main() {\n    int* ptr = nullptr;\n    std::cout << *ptr;\n    return 0;\n}');
-  assert.equal(nullPtrRes.classification.predicted_category, 'M1');
+  const danglingRes = analyzeCppSource(
+    '#include <iostream>\nint main() {\n    int* ptr = new int(100);\n    delete ptr;\n    std::cout << *ptr << "\\n";\n    return 0;\n}',
+  );
+  assert.equal(danglingRes.classification.predicted_category, 'M2');
+  assert.equal(danglingRes.aggregated_evidence.overall_assessment, 'strong');
+  assert.deepEqual(
+    danglingRes.causal_context.causal_sequence.map((e) => e.event),
+    ['allocation', 'deallocation', 'invalid_access'],
+  );
+
+  const recursionRes = analyzeCppSource(
+    '#include <iostream>\nint countDown(int n) {\n    std::cout << n;\n    return countDown(n - 1);\n}\nint main() { return countDown(3); }',
+  );
+  assert.equal(recursionRes.classification.predicted_category, 'M17');
+
+  const reserveRes = analyzeCppSource(
+    '#include <vector>\nint main() {\n    std::vector<int> v;\n    v.reserve(10);\n    v[0] = 42;\n    return 0;\n}',
+  );
+  assert.equal(reserveRes.classification.predicted_category, 'M16');
 
   const cleanRes = analyzeCppSource('#include <iostream>\nint main() {\n    int x = 42;\n    std::cout << x << std::endl;\n    return 0;\n}');
   assert.equal(cleanRes.issues.length, 0);
   assert.equal(cleanRes.classification.predicted_category, null);
 });
 
-test('buildDeterministicCodingoAnswer responds specifically to user questions without inventing data', () => {
+test('buildDeterministicCodingoAnswer responds specifically across M1-M18 without inventing data', () => {
   const ctx: CodingoContextData = {
     profile: { name: 'Aarav', institution: 'IIT', role: 'Student' },
     code_analyzer: { total_submissions: 1, category_counts: [{ category: 'M1', name: 'Null Pointer Misuse', occurrences: 1 }], recent_submissions: [] },
@@ -96,4 +132,7 @@ test('buildDeterministicCodingoAnswer responds specifically to user questions wi
 
   const nullReply = buildDeterministicCodingoAnswer('Explain null pointer dereference', ctx);
   assert.match(nullReply, /nullptr/);
+
+  const recReply = buildDeterministicCodingoAnswer('Explain recursion base case', ctx);
+  assert.match(recReply, /M17/);
 });

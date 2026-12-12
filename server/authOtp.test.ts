@@ -4,10 +4,14 @@ import crypto from 'node:crypto';
 import {
   createAuthService,
   createEnvEmailSender,
+  generateSaltHex,
+  hashPassword,
+  LEGACY_PASSWORD_ITERATIONS,
   normalizeSmtpConfig,
   normalizeSmtpHost,
   OTP_LIFETIME_SECONDS,
   OTP_RESEND_COOLDOWN_SECONDS,
+  verifyPassword,
   type AuthStore,
   type EmailMessage,
   type OtpRecord,
@@ -84,10 +88,13 @@ test('register sends a 6-digit OTP email and verifies account creation', async (
     role: 'Student',
   });
 
-  assert.equal(reg.verification_required, true);
-  assert.equal(reg.purpose, 'register');
-  assert.equal(reg.delivery_mode, 'smtp');
-  assert.equal(reg.preview_otp, undefined);
+  assert.equal('verification_required' in reg, true);
+  if ('verification_required' in reg) {
+    assert.equal(reg.verification_required, true);
+    assert.equal(reg.purpose, 'register');
+    assert.equal(reg.delivery_mode, 'smtp');
+    assert.equal(reg.preview_otp, undefined);
+  }
   assert.equal(sent.length, 1);
   assert.equal(sent[0].to, 'aarav@example.com');
   assert.equal(sent[0].code, '482913');
@@ -129,7 +136,7 @@ test('re-registering an unverified account updates details and issues a fresh OT
     role: 'Researcher',
   });
 
-  assert.equal(retry.verification_required, true);
+  assert.equal('verification_required' in retry && retry.verification_required, true);
   assert.equal(sent.length, 2);
 
   const auth = await service.verifyEmail({ email: 'pending@example.com', code: '222222' });
@@ -178,9 +185,9 @@ test('updateProfile persists validated user details without altering email', asy
   );
 });
 
-test('login on an already verified user sends a fresh login OTP email and verifies it', async () => {
+test('login on an already verified user signs in directly with email and password without requiring a new OTP', async () => {
   const sent: EmailMessage[] = [];
-  const codes = ['111222', '774499'];
+  const codes = ['111222'];
   let clock = 1_700_000_000;
 
   const service = createAuthService({
@@ -203,23 +210,22 @@ test('login on an already verified user sends a fresh login OTP email and verifi
 
   clock += 120;
   const loginRes = await service.login({
-    email: 'priya@example.com',
+    email: '  PRIYA@example.com ',
     password: 'Password1234',
   });
 
-  assert.equal(loginRes.verification_required, true);
-  assert.equal(loginRes.purpose, 'login');
-  assert.equal(sent.length, 2);
-  assert.equal(sent[1].purpose, 'login');
-  assert.equal(sent[1].code, '774499');
-  assert.match(sent[1].subject, /DebugMind Login OTP: 774499/);
-
-  const verifiedLogin = await service.verifyEmail({
-    email: 'priya@example.com',
-    code: '774499',
-  });
-  assert.equal(verifiedLogin.user.email, 'priya@example.com');
-  assert.ok(verifiedLogin.access_token.includes('.'));
+  assert.equal('verification_required' in loginRes, false);
+  if ('access_token' in loginRes) {
+    assert.equal(loginRes.token_type, 'bearer');
+    assert.equal(loginRes.user.email, 'priya@example.com');
+    assert.ok(loginRes.access_token.includes('.'));
+    const authed = service.authenticateBearer(`Bearer ${loginRes.access_token}`);
+    assert.equal(authed.email, 'priya@example.com');
+  } else {
+    assert.fail('Expected direct access_token for verified user login');
+  }
+  // Only the registration OTP email was sent; sign-in did not block on email OTP
+  assert.equal(sent.length, 1);
 });
 
 test('OTP enforces expiry, max attempts, and resend cooldown', async () => {
@@ -401,6 +407,123 @@ test('createEnvEmailSender uses Resend HTTP API as fallback when SMTP is not con
   );
 });
 
+test('createEnvEmailSender falls back from unreachable SMTP to Resend HTTPS API when both are configured', async () => {
+  const resendCalls: Array<{ url: string; from: string; to: string[] }> = [];
+  const sender = createEnvEmailSender(
+    {
+      SMTP_EMAIL: 'owner@gmail.com',
+      SMTP_APP_PASSWORD: 'abcdefghijklmnop',
+      SMTP_HOST: '127.0.0.1',
+      SMTP_PORT: '1',
+      RESEND_API_KEY: 're_test_12345',
+    },
+    (async (url: string | URL | Request, init?: RequestInit) => {
+      const parsed = JSON.parse(String(init?.body)) as { from: string; to: string[] };
+      resendCalls.push({ url: String(url), from: parsed.from, to: parsed.to });
+      return new Response(JSON.stringify({ id: 'email_fallback_ok' }), { status: 200 });
+    }) as typeof fetch,
+  );
 
+  const res = await sender({
+    to: 'owner@gmail.com',
+    subject: 'DebugMind OTP',
+    text: '123456',
+    html: '<p>123456</p>',
+    code: '123456',
+    purpose: 'register',
+  });
 
+  assert.equal(res.mode, 'resend');
+  assert.equal(resendCalls.length, 1);
+  assert.equal(resendCalls[0].url, 'https://api.resend.com/emails');
+  assert.equal(resendCalls[0].from, 'DebugMind <onboarding@resend.dev>');
+  assert.deepEqual(resendCalls[0].to, ['owner@gmail.com']);
+});
+
+test('register completes authentication directly when Resend free testing sender restricts third-party email or cloud SMTP times out', async () => {
+  const store = createMemoryStore();
+  const restrictedEnvSender = createEnvEmailSender(
+    { RESEND_API_KEY: 're_test_12345' },
+    (async () =>
+      new Response(
+        JSON.stringify({
+          statusCode: 403,
+          message: 'You can only send testing emails to your own email address (kpgraphics11@gmail.com).',
+        }),
+        { status: 403 },
+      )) as typeof fetch,
+  );
+
+  const service = createAuthService({
+    store,
+    secret: crypto.randomBytes(32),
+    sendEmail: restrictedEnvSender,
+  });
+
+  const reg = await service.register({
+    name: 'SAGAR',
+    email: 'parknovaserver@gmail.com',
+    password: 'Password1234',
+    role: 'Student',
+  });
+
+  assert.equal('verification_required' in reg, false);
+  if ('access_token' in reg) {
+    assert.equal(reg.token_type, 'bearer');
+    assert.equal(reg.user.email, 'parknovaserver@gmail.com');
+    assert.equal(service.authenticateBearer(`Bearer ${reg.access_token}`).email_verified, true);
+  } else {
+    assert.fail('Expected direct access_token when Resend testing mode restricts recipient');
+  }
+
+  // Subsequent login from another device signs in directly too
+  const loginRes = await service.login({
+    email: 'parknovaserver@gmail.com',
+    password: 'Password1234',
+  });
+  assert.equal('access_token' in loginRes, true);
+});
+
+test('verifyPassword supports legacy 310k PBKDF2 hashes and login distinguishes missing account (404) from wrong password (401)', async () => {
+  const salt = generateSaltHex();
+  const legacyHash = hashPassword('MyLegacyPass1!', salt, LEGACY_PASSWORD_ITERATIONS);
+  assert.equal(verifyPassword('MyLegacyPass1!', salt, legacyHash), true);
+  assert.equal(verifyPassword('WrongPass!', salt, legacyHash), false);
+
+  const store = createMemoryStore();
+  store.createUser({
+    name: 'Legacy User',
+    email: 'legacy@example.com',
+    institution: '',
+    role: 'Student',
+    password_salt: salt,
+    password_hash: legacyHash,
+    email_verified: true,
+    created_at: new Date().toISOString(),
+  });
+
+  const service = createAuthService({
+    store,
+    secret: crypto.randomBytes(32),
+    sendEmail: async () => ({ mode: 'smtp' }),
+  });
+
+  // Missing user returns 404 with clear registration hint
+  await assert.rejects(
+    () => service.login({ email: 'missing@example.com', password: 'Password1234' }),
+    (err: { status?: number; message?: string }) =>
+      err.status === 404 && /No account found/i.test(err.message ?? ''),
+  );
+
+  // Existing user with wrong password returns 401
+  await assert.rejects(
+    () => service.login({ email: 'legacy@example.com', password: 'WrongPassword' }),
+    (err: { status?: number; message?: string }) =>
+      err.status === 401 && /Incorrect password/i.test(err.message ?? ''),
+  );
+
+  // Existing legacy-hashed user logs in directly with correct password
+  const ok = await service.login({ email: 'legacy@example.com', password: 'MyLegacyPass1!' });
+  assert.equal('access_token' in ok, true);
+});
 

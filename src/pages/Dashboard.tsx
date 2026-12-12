@@ -200,7 +200,7 @@ export function Dashboard() {
         <div className="min-w-0 space-y-6 lg:col-span-2">
           <DashboardCard
             title="Misconception distribution"
-            subtitle="Flagged issues per category across recorded submissions (M1–M8)"
+            subtitle="Flagged issues per category across recorded submissions (M1–M18)"
           >
             <CategoryProgress
               data={distribution}

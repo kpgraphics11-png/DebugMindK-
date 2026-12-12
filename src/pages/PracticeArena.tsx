@@ -4,7 +4,7 @@ import { Dices, Sparkles, Target } from 'lucide-react';
 import type { AnswerFeedback, Difficulty, GeneratedQuestion, ValidationResult } from '@/types';
 import { generateQuestion, validateAnswer, validateGeneratedQuestion } from '@/services/questionService';
 import { IS_MOCK_MODE } from '@/services/api';
-import { MISCONCEPTIONS } from '@/constants/misconceptions';
+import { getMisconception, MISCONCEPTIONS } from '@/constants/misconceptions';
 import { useApp } from '@/context/AppContext';
 import { QuestionCard } from '@/components/practice/QuestionCard';
 import { AnswerPanel } from '@/components/practice/AnswerPanel';
@@ -33,6 +33,7 @@ export function PracticeArena() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [session, setSession] = useState({ attempted: 0, solved: 0 });
+  const selectedMeta = category === 'any' ? undefined : getMisconception(category);
 
   const loadQuestion = useCallback(async () => {
     const previousId = question?.question_id;
@@ -81,7 +82,7 @@ export function PracticeArena() {
       <section className="card p-4 sm:p-5">
         <div className="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-end">
-            <div className="w-full sm:w-56">
+            <div className="w-full sm:w-64">
               <label htmlFor="practice-category" className="mb-1.5 block text-xs font-medium text-slate-400">
                 Target misconception
               </label>
@@ -91,7 +92,7 @@ export function PracticeArena() {
                 onChange={(e) => applyFilters(e.target.value, difficulty)}
                 className="input-field"
               >
-                <option value="any">Any category</option>
+                <option value="any">Any category (M1–M18)</option>
                 {MISCONCEPTIONS.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.id} · {m.name}
@@ -138,6 +139,15 @@ export function PracticeArena() {
             </button>
           </div>
         </div>
+
+        {selectedMeta && (
+          <p className="mt-3 rounded-lg border border-cyan-500/20 bg-cyan-500/[0.05] px-3 py-2 text-xs text-slate-300">
+            <span className="font-semibold text-cyan-300">
+              {selectedMeta.id} · {selectedMeta.name}:
+            </span>{' '}
+            {selectedMeta.teachingGoal}
+          </p>
+        )}
 
         {IS_MOCK_MODE && (
           <p className="mt-4 rounded-lg border border-amber-500/25 bg-amber-500/[0.06] px-3 py-2 text-xs leading-relaxed text-amber-200/90">

@@ -9,6 +9,7 @@ import {
   createAuthError,
   createAuthService,
   createEnvEmailSender,
+  normalizeEmail,
   toPublicUser,
   type AuthError,
   type AuthStore,
@@ -16,7 +17,7 @@ import {
   type StoredUser,
 } from './server/authOtp.ts';
 import {
-  analyzeCppSource,
+  analyzeCppSourceWithAI,
   evaluatePracticeAnswer,
   QUESTION_BANK,
   TAXONOMY,
@@ -167,13 +168,14 @@ function persistState() {
 
 const authStore: AuthStore = {
   getUserByEmail(email) {
-    return state.users.find((u) => u.email === email);
+    const clean = normalizeEmail(email);
+    return state.users.find((u) => normalizeEmail(u.email) === clean);
   },
   getUserById(id) {
     return state.users.find((u) => u.id === id);
   },
   createUser(input) {
-    const user: StoredUser = { ...input, id: state.nextUserId++ };
+    const user: StoredUser = { ...input, email: normalizeEmail(input.email), id: state.nextUserId++ };
     state.users.push(user);
     persistState();
     return user;
@@ -193,30 +195,36 @@ const authStore: AuthStore = {
     }
   },
   markEmailVerified(email) {
-    const user = state.users.find((u) => u.email === email);
+    const clean = normalizeEmail(email);
+    const user = state.users.find((u) => normalizeEmail(u.email) === clean);
     if (!user) return undefined;
     user.email_verified = true;
     persistState();
     return user;
   },
   getOtp(email) {
-    return state.otps.find((o) => o.email === email);
+    const clean = normalizeEmail(email);
+    return state.otps.find((o) => normalizeEmail(o.email) === clean);
   },
   saveOtp(record) {
-    const idx = state.otps.findIndex((o) => o.email === record.email);
-    if (idx >= 0) state.otps[idx] = { ...record };
-    else state.otps.push({ ...record });
+    const clean = normalizeEmail(record.email);
+    const normalized = { ...record, email: clean };
+    const idx = state.otps.findIndex((o) => normalizeEmail(o.email) === clean);
+    if (idx >= 0) state.otps[idx] = normalized;
+    else state.otps.push(normalized);
     persistState();
   },
   incrementOtpAttempts(email) {
-    const rec = state.otps.find((o) => o.email === email);
+    const clean = normalizeEmail(email);
+    const rec = state.otps.find((o) => normalizeEmail(o.email) === clean);
     if (rec) {
       rec.attempts += 1;
       persistState();
     }
   },
   deleteOtp(email) {
-    const idx = state.otps.findIndex((o) => o.email === email);
+    const clean = normalizeEmail(email);
+    const idx = state.otps.findIndex((o) => normalizeEmail(o.email) === clean);
     if (idx >= 0) {
       state.otps.splice(idx, 1);
       persistState();
@@ -344,13 +352,21 @@ async function startServer() {
   // ============================================================
   // CODE ANALYZER
   // ============================================================
-  app.post('/api/analyze', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.post('/api/analyze', requireAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const code = typeof req.body?.code === 'string' ? req.body.code : '';
       if (!code.trim() || code.length > 20_000) {
         throw createAuthError(400, 'Submitted C++ code must be between 1 and 20,000 characters.');
       }
-      const { issues, classification } = analyzeCppSource(code);
+      const {
+        issues,
+        classification,
+        evidence_interpretations,
+        aggregated_evidence,
+        explanation,
+        causal_context,
+        tools_run,
+      } = await analyzeCppSourceWithAI(code);
       const id = crypto.randomUUID().replace(/-/g, '');
       const submitted_at = new Date().toISOString();
 
@@ -371,6 +387,11 @@ async function startServer() {
         code,
         issues,
         classification,
+        evidence_interpretations,
+        aggregated_evidence,
+        explanation,
+        causal_context,
+        tools_run,
       });
     } catch (err) {
       handleApiError(res, err);

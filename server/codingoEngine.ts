@@ -60,7 +60,7 @@ export function buildDeterministicCodingoAnswer(
     .sort((a, b) => (b.accuracy_percent ?? 0) - (a.accuracy_percent ?? 0));
 
   // C++ concept questions directly answered even before history exists
-  if (/null\s*pointer|nullptr|dangling|use-after-free|memory\s*leak|raii|unique_ptr|overflow|division\s*by\s*zero|uninitialized|type\s*conversion|narrowing/.test(q)) {
+  if (/null\s*pointer|nullptr|dangling|use-after-free|memory\s*leak|raii|unique_ptr|overflow|division\s*by\s*zero|uninitialized|type\s*conversion|narrowing|off[- ]by[- ]one|iterator|recursion|base case|reference|std::vector|std::string|precedence/.test(q)) {
     if (q.includes('nullptr') || q.includes('null pointer')) {
       return [
         '### Null Pointer Safety (`M1`)',
@@ -96,6 +96,32 @@ export function buildDeterministicCodingoAnswer(
         '### Uninitialized Variables (`M7`)',
         'Local primitive variables like `int total;` start with indeterminate garbage values.',
         '- Always initialize on declaration, e.g. `int total = 0;` or `int total{};`, and compile with `-Wall -Wextra -Wuninitialized`.',
+      ].join('\n');
+    }
+    if (q.includes('off-by-one') || q.includes('off by one')) {
+      return [
+        '### Off-by-One Loop Boundaries (`M9`)',
+        'In zero-based C++ arrays and vectors of size `n`, valid indices run from `0` to `n - 1`.',
+        '- Use `i < n` (half-open `[0, n)`) rather than `i <= n`.',
+      ].join('\n');
+    }
+    if (q.includes('iterator')) {
+      return [
+        '### Iterator Validity (`M15`)',
+        'Vector `push_back()` reallocation or `erase(it)` invalidates existing iterators.',
+        '- Never dereference `.end()`, and capture `it = vec.erase(it);` when removing elements in a loop.',
+      ].join('\n');
+    }
+    if (q.includes('recursion') || q.includes('base case')) {
+      return [
+        '### Recursive Termination (`M17`)',
+        'Every recursive function needs a reachable **base case** and a recursive step that strictly moves arguments closer to it.',
+      ].join('\n');
+    }
+    if (q.includes('reference')) {
+      return [
+        '### C++ Reference Rules (`M14`)',
+        'References must be initialized upon declaration, cannot be reseated to another variable, and must never outlive a local stack variable.',
       ].join('\n');
     }
   }

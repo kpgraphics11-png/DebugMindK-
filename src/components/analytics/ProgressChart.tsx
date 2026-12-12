@@ -82,6 +82,7 @@ export function ProgressChart({
             stroke={cyanColor}
             strokeWidth={2}
             fill="url(#dmCyan)"
+            isAnimationActive={false}
           />
           <Area
             type="monotone"
@@ -90,6 +91,7 @@ export function ProgressChart({
             stroke={emeraldColor}
             strokeWidth={2}
             fill="url(#dmEmerald)"
+            isAnimationActive={false}
           />
         </AreaChart>
       </ResponsiveContainer>
