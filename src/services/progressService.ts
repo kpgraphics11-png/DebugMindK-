@@ -9,12 +9,8 @@ import type {
   ProgressOverview,
   Recommendation,
 } from '@/types';
-import {
-  fetchUserAnalyses,
-  fetchUserAttempts,
-  fetchUserPilots,
-  upsertPilotInFirestore,
-} from './firestoreData';
+import { ApiError, apiRequest } from './api';
+import { loadOfflineSnapshot, upsertOfflinePilot } from './offlineDb';
 import {
   computeActivityTimeline,
   computeCategoryStats,
@@ -28,69 +24,115 @@ import {
 } from './progressAnalytics';
 import { emitProgressUpdated } from './progressEvents';
 
+async function withOfflineFallback<T>(
+  remoteFn: () => Promise<T>,
+  fallbackFn: () => Promise<T | null>,
+): Promise<T> {
+  try {
+    return await remoteFn();
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
+      throw err;
+    }
+    const offline = await fallbackFn();
+    if (offline !== null) {
+      return offline;
+    }
+    throw err;
+  }
+}
+
 export async function getOverview(): Promise<ProgressOverview> {
-  const [analyses, attempts] = await Promise.all([
-    fetchUserAnalyses(),
-    fetchUserAttempts(),
-  ]);
-  return computeOverview(analyses, attempts);
+  return withOfflineFallback(
+    () => apiRequest<ProgressOverview>('/api/progress/overview'),
+    async () => {
+      const snap = await loadOfflineSnapshot();
+      return snap ? computeOverview(snap.analyses, snap.attempts) : null;
+    },
+  );
 }
 
 export async function getCategoryStats(): Promise<CategoryStat[]> {
-  const attempts = await fetchUserAttempts();
-  return computeCategoryStats(attempts);
+  return withOfflineFallback(
+    () => apiRequest<CategoryStat[]>('/api/progress/categories'),
+    async () => {
+      const snap = await loadOfflineSnapshot();
+      return snap ? computeCategoryStats(snap.attempts) : null;
+    },
+  );
 }
 
 export async function getActivityTimeline(days = 14): Promise<ActivityPoint[]> {
-  const [analyses, attempts] = await Promise.all([
-    fetchUserAnalyses(),
-    fetchUserAttempts(),
-  ]);
-  return computeActivityTimeline(analyses, attempts, days);
+  return withOfflineFallback(
+    () => apiRequest<ActivityPoint[]>(`/api/progress/timeline?days=${encodeURIComponent(days)}`),
+    async () => {
+      const snap = await loadOfflineSnapshot();
+      return snap ? computeActivityTimeline(snap.analyses, snap.attempts, days) : null;
+    },
+  );
 }
 
 export async function getRecentActivity(): Promise<ActivityEvent[]> {
-  const [analyses, attempts] = await Promise.all([
-    fetchUserAnalyses(),
-    fetchUserAttempts(),
-  ]);
-  return computeRecentActivity(analyses, attempts);
+  return withOfflineFallback(
+    () => apiRequest<ActivityEvent[]>('/api/progress/recent'),
+    async () => {
+      const snap = await loadOfflineSnapshot();
+      return snap ? computeRecentActivity(snap.analyses, snap.attempts) : null;
+    },
+  );
 }
 
 export async function getHistory(): Promise<HistoryEntry[]> {
-  const attempts = await fetchUserAttempts();
-  return computeHistory(attempts);
+  return withOfflineFallback(
+    () => apiRequest<HistoryEntry[]>('/api/progress/history'),
+    async () => {
+      const snap = await loadOfflineSnapshot();
+      return snap ? computeHistory(snap.attempts) : null;
+    },
+  );
 }
 
 export async function getRecommendation(): Promise<Recommendation> {
-  const [analyses, attempts] = await Promise.all([
-    fetchUserAnalyses(),
-    fetchUserAttempts(),
-  ]);
-  return computeRecommendation(analyses, attempts);
+  return withOfflineFallback(
+    () => apiRequest<Recommendation>('/api/progress/recommendation'),
+    async () => {
+      const snap = await loadOfflineSnapshot();
+      return snap ? computeRecommendation(snap.analyses, snap.attempts) : null;
+    },
+  );
 }
 
 export async function getDistribution(): Promise<DistributionItem[]> {
-  const [analyses, attempts] = await Promise.all([
-    fetchUserAnalyses(),
-    fetchUserAttempts(),
-  ]);
-  return computeDistribution(analyses, attempts);
+  return withOfflineFallback(
+    () => apiRequest<DistributionItem[]>('/api/progress/distribution'),
+    async () => {
+      const snap = await loadOfflineSnapshot();
+      return snap ? computeDistribution(snap.analyses, snap.attempts) : null;
+    },
+  );
 }
 
 export async function getMisconceptionProfile(): Promise<MisconceptionProfile> {
-  const [analyses, attempts] = await Promise.all([
-    fetchUserAnalyses(),
-    fetchUserAttempts(),
-  ]);
-  return computeMisconceptionProfile(analyses, attempts);
+  return withOfflineFallback(
+    () => apiRequest<MisconceptionProfile>('/api/progress/profile'),
+    async () => {
+      const snap = await loadOfflineSnapshot();
+      return snap ? computeMisconceptionProfile(snap.analyses, snap.attempts) : null;
+    },
+  );
 }
 
 export async function getPilotResults(
   studyName?: string,
 ): Promise<{ results: PilotEvaluationResult[] }> {
-  const pilots = await fetchUserPilots();
-  return computePilotResults(pilots, studyName);
+  const qs = studyName ? `?study_name=${encodeURIComponent(studyName)}` : '';
+  return withOfflineFallback(
+    () => apiRequest<{ results: PilotEvaluationResult[] }>(`/api/progress/pilot${qs}`),
+    async () => {
+      const snap = await loadOfflineSnapshot();
+      return snap ? computePilotResults(snap.pilots, studyName) : null;
+    },
+  );
 }
 
 export async function recordPilotEvaluation(payload: {
@@ -100,7 +142,14 @@ export async function recordPilotEvaluation(payload: {
   total_questions: number;
   errors: number;
 }): Promise<{ saved: boolean }> {
-  const res = await upsertPilotInFirestore(payload);
+  const res = await apiRequest<{ saved: boolean }>('/api/progress/pilot', {
+    method: 'POST',
+    body: payload,
+  });
+  await upsertOfflinePilot({
+    ...payload,
+    recorded_at: new Date().toISOString(),
+  });
   emitProgressUpdated();
   return res;
 }

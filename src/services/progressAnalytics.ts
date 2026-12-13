@@ -1,4 +1,4 @@
-import { getMisconception, MISCONCEPTIONS } from '@/constants/misconceptions';
+import { getMisconception, MISCONCEPTIONS } from '../constants/misconceptions.ts';
 import type {
   ActivityEvent,
   ActivityPoint,
@@ -10,7 +10,7 @@ import type {
   PilotEvaluationResult,
   ProgressOverview,
   Recommendation,
-} from '@/types';
+} from '../types/index.ts';
 
 export interface StoredAnalysisSummary {
   id: string;

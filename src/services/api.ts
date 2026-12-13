@@ -1,9 +1,17 @@
-import { auth } from '@/firebase';
-
 const RAW_API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim() ?? '';
 const API_BASE = RAW_API_BASE.replace(/\/+$/, '').replace(/\/api$/i, '');
 
 export const IS_MOCK_MODE = false;
+
+let inMemoryAccessToken: string | null = null;
+
+export function setAccessToken(token: string | null): void {
+  inMemoryAccessToken = token && token.trim() ? token.trim() : null;
+}
+
+export function getAccessToken(): string | null {
+  return inMemoryAccessToken;
+}
 
 export class ApiError extends Error {
   status: number;
@@ -30,20 +38,21 @@ export async function apiRequest<T>(
   const { method = 'GET', body, authenticated = true } = options;
   const headers: Record<string, string> = {
     Accept: 'application/json',
+    'X-Requested-With': 'DebugMind',
   };
 
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
 
-  if (authenticated && auth.currentUser) {
-    const idToken = await auth.currentUser.getIdToken();
-    headers.Authorization = `Bearer ${idToken}`;
+  if (authenticated && inMemoryAccessToken) {
+    headers.Authorization = `Bearer ${inMemoryAccessToken}`;
   }
 
   const response = await fetch(`${API_BASE}${endpoint}`, {
     method,
     headers,
+    credentials: 'include',
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
 

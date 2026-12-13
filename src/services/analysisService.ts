@@ -1,6 +1,6 @@
 import type { AnalysisResult, PipelineStage } from '@/types';
 import { apiRequest } from './api';
-import { recordAnalysisToFirestore } from './firestoreData';
+import { appendOfflineAnalysis } from './offlineDb';
 import { emitProgressUpdated } from './progressEvents';
 
 export function createStages(): PipelineStage[] {
@@ -46,7 +46,14 @@ export async function analyzeCode(
       method: 'POST',
       body: { code, tools: ['compiler', 'static_analysis', 'ubsan', 'asan'] },
     });
-    await recordAnalysisToFirestore(result);
+    await appendOfflineAnalysis({
+      id: result.id,
+      submitted_at: result.submitted_at,
+      predicted_category: result.classification.predicted_category,
+      category_name: result.classification.category_name,
+      confidence: result.classification.confidence,
+      issue_count: result.issues.length,
+    });
     push('classifier', 'done');
     emitProgressUpdated();
     return { ...result, simulated: false };

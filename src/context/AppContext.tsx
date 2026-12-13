@@ -7,25 +7,17 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import {
-  createUserWithEmailAndPassword,
-  onAuthStateChanged,
-  sendEmailVerification,
-  signInWithEmailAndPassword,
-  signOut,
-  updateProfile as updateFirebaseProfile,
-} from 'firebase/auth';
 import type { AnalysisResult } from '@/types';
-import { auth } from '@/firebase';
-import { IS_MOCK_MODE } from '@/services/api';
+import { apiRequest, IS_MOCK_MODE, setAccessToken } from '@/services/api';
 import {
-  clearFirestoreUserCache,
-  ensureUserProfileDoc,
-  updateUserProfileDoc,
-} from '@/services/firestoreData';
+  saveOfflineProfile,
+  setOfflineUserEmail,
+  syncOfflineSnapshotToServer,
+} from '@/services/offlineDb';
+import { emitProgressUpdated } from '@/services/progressEvents';
 
 export interface UserProfile {
-  id?: string;
+  id?: string | number;
   name: string;
   email: string;
   institution: string;
@@ -51,8 +43,28 @@ export interface RegisterDetails {
 export interface AuthActionResult {
   verificationRequired: boolean;
   email?: string;
+  purpose?: 'register' | 'login';
   message?: string;
+  deliveryMode?: 'smtp' | 'resend' | 'preview';
+  previewOtp?: string;
 }
+
+interface AuthSuccessPayload {
+  access_token: string;
+  token_type: 'bearer';
+  user: UserProfile;
+}
+
+interface VerificationRequiredPayload {
+  verification_required: true;
+  email: string;
+  purpose: 'register' | 'login';
+  message: string;
+  delivery_mode: 'smtp' | 'resend' | 'preview';
+  preview_otp?: string;
+}
+
+type ServerAuthResponse = AuthSuccessPayload | VerificationRequiredPayload;
 
 interface AppState {
   user: UserProfile;
@@ -69,8 +81,8 @@ interface AppState {
   authLoading: boolean;
   login: (email: string, password: string) => Promise<AuthActionResult>;
   register: (details: RegisterDetails) => Promise<AuthActionResult>;
-  checkEmailVerification: () => Promise<void>;
-  resendVerification: () => Promise<string>;
+  verifyEmail: (email: string, code: string) => Promise<void>;
+  resendVerification: (email: string) => Promise<AuthActionResult>;
   logout: () => Promise<void>;
 }
 
@@ -88,7 +100,6 @@ const DEFAULT_EDITOR: EditorPrefs = {
 };
 
 const STORAGE_KEY = 'debugmind.prefs.v1';
-const PENDING_PROFILE_PREFIX = 'debugmind.pending_profile.';
 
 interface PersistedPrefs {
   editor?: EditorPrefs;
@@ -102,63 +113,6 @@ function loadPersisted(): PersistedPrefs {
   } catch {
     return {};
   }
-}
-
-function savePendingProfile(email: string, profile: { name: string; institution: string; role: string }) {
-  try {
-    sessionStorage.setItem(`${PENDING_PROFILE_PREFIX}${email.toLowerCase()}`, JSON.stringify(profile));
-  } catch {
-    // Ignore storage unavailability
-  }
-}
-
-function consumePendingProfile(
-  email: string | null | undefined,
-): { name?: string; institution?: string; role?: string } | undefined {
-  if (!email) return undefined;
-  const key = `${PENDING_PROFILE_PREFIX}${email.toLowerCase()}`;
-  try {
-    const raw = sessionStorage.getItem(key);
-    if (!raw) return undefined;
-    sessionStorage.removeItem(key);
-    return JSON.parse(raw) as { name?: string; institution?: string; role?: string };
-  } catch {
-    return undefined;
-  }
-}
-
-function formatFirebaseAuthError(err: unknown): Error {
-  if (err && typeof err === 'object' && 'code' in err) {
-    const code = String((err as { code: unknown }).code);
-    if (
-      code === 'auth/invalid-credential' ||
-      code === 'auth/wrong-password' ||
-      code === 'auth/user-not-found'
-    ) {
-      return new Error('Invalid email or password.');
-    }
-    if (code === 'auth/email-already-in-use') {
-      return new Error('An account with this email already exists. Click Sign in below.');
-    }
-    if (code === 'auth/invalid-email') {
-      return new Error('Please enter a valid email address.');
-    }
-    if (code === 'auth/weak-password') {
-      return new Error('Password must be at least 6 characters.');
-    }
-    if (code === 'auth/operation-not-allowed') {
-      return new Error(
-        'Email/Password sign-in is not enabled in Firebase Console yet. Enable Email/Password under Authentication -> Sign-in method.',
-      );
-    }
-    if (code === 'auth/too-many-requests') {
-      return new Error('Too many attempts. Please wait a moment and try again.');
-    }
-    if (code === 'auth/network-request-failed') {
-      return new Error('Network error while contacting authentication server. Please try again.');
-    }
-  }
-  return err instanceof Error ? err : new Error('Authentication failed.');
 }
 
 const AppContext = createContext<AppState | null>(null);
@@ -183,57 +137,59 @@ export function AppProvider({ children }: { children: ReactNode }) {
     document.documentElement.style.colorScheme = theme;
   }, [theme]);
 
+  const applyAuthenticatedUser = useCallback(async (profile: UserProfile, token?: string) => {
+    if (token) {
+      setAccessToken(token);
+    }
+    setOfflineUserEmail(profile.email);
+    setUserState(profile);
+    setIsAuthenticated(true);
+    await saveOfflineProfile({
+      name: profile.name,
+      email: profile.email,
+      institution: profile.institution,
+      role: profile.role,
+    });
+    void syncOfflineSnapshotToServer(profile.email).then(() => {
+      emitProgressUpdated();
+    });
+  }, []);
+
   useEffect(() => {
     let active = true;
 
-    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
-      if (!active) return;
-
-      if (!firebaseUser || !firebaseUser.emailVerified) {
-        clearFirestoreUserCache();
+    async function restoreSession() {
+      try {
+        const res = await apiRequest<{ authenticated?: boolean; user: UserProfile | null }>(
+          '/api/auth/session',
+          { method: 'GET' },
+        );
+        if (!active) return;
+        if (res.user) {
+          await applyAuthenticatedUser(res.user);
+        } else {
+          setAccessToken(null);
+          setOfflineUserEmail(null);
+          setUserState(DEFAULT_USER);
+          setIsAuthenticated(false);
+        }
+      } catch {
+        if (!active) return;
+        setAccessToken(null);
+        setOfflineUserEmail(null);
         setUserState(DEFAULT_USER);
         setIsAuthenticated(false);
-        setLastAnalysisState(null);
-        setAuthLoading(false);
-        return;
-      }
-
-      try {
-        const pending = consumePendingProfile(firebaseUser.email);
-        const profile = await ensureUserProfileDoc(firebaseUser, pending);
-        if (!active) return;
-        setUserState({
-          id: profile.uid,
-          name: profile.name,
-          email: profile.email,
-          institution: profile.institution,
-          role: profile.role,
-        });
-        setIsAuthenticated(true);
-      } catch (err) {
-        console.error('Failed to sync Firebase user profile:', err);
-        if (!active) return;
-        setUserState({
-          id: firebaseUser.uid,
-          name:
-            firebaseUser.displayName ||
-            firebaseUser.email?.split('@')[0] ||
-            'DebugMind Learner',
-          email: firebaseUser.email || '',
-          institution: '',
-          role: 'Student',
-        });
-        setIsAuthenticated(true);
       } finally {
         if (active) setAuthLoading(false);
       }
-    });
+    }
+
+    void restoreSession();
 
     return () => {
       active = false;
-      unsubscribe();
     };
-  }, []);
+  }, [applyAuthenticatedUser]);
 
   useEffect(() => {
     try {
@@ -243,99 +199,90 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [editor, theme]);
 
-  const login = useCallback(async (email: string, password: string): Promise<AuthActionResult> => {
-    try {
-      const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
-      await credential.user.reload();
-
-      if (!credential.user.emailVerified) {
-        return {
-          verificationRequired: true,
-          email: credential.user.email || email.trim(),
-          message: 'Please verify your email via the link sent to your inbox, then continue.',
-        };
+  const handleServerAuthResponse = useCallback(
+    async (res: ServerAuthResponse): Promise<AuthActionResult> => {
+      if ('access_token' in res) {
+        await applyAuthenticatedUser(res.user, res.access_token);
+        return { verificationRequired: false };
       }
-
-      await credential.user.getIdToken(true);
-      const pending = consumePendingProfile(credential.user.email);
-      const profile = await ensureUserProfileDoc(credential.user, pending);
-      setUserState({
-        id: profile.uid,
-        name: profile.name,
-        email: profile.email,
-        institution: profile.institution,
-        role: profile.role,
-      });
-      setIsAuthenticated(true);
-      return { verificationRequired: false };
-    } catch (err) {
-      throw formatFirebaseAuthError(err);
-    }
-  }, []);
-
-  const register = useCallback(async (details: RegisterDetails): Promise<AuthActionResult> => {
-    const cleanEmail = details.email.trim();
-    const cleanName = details.name.trim();
-    const cleanInstitution = (details.institution ?? '').trim();
-    const cleanRole = (details.role ?? 'Student').trim() || 'Student';
-
-    try {
-      const credential = await createUserWithEmailAndPassword(auth, cleanEmail, details.password);
-      savePendingProfile(cleanEmail, {
-        name: cleanName,
-        institution: cleanInstitution,
-        role: cleanRole,
-      });
-      await updateFirebaseProfile(credential.user, { displayName: cleanName });
-      await sendEmailVerification(credential.user);
       return {
         verificationRequired: true,
-        email: credential.user.email || cleanEmail,
-        message: 'A verification link has been sent to your email address. Open it, then click below to continue.',
+        email: res.email,
+        purpose: res.purpose,
+        message: res.message,
+        deliveryMode: res.delivery_mode,
+        previewOtp: res.preview_otp,
       };
-    } catch (err) {
-      throw formatFirebaseAuthError(err);
-    }
-  }, []);
+    },
+    [applyAuthenticatedUser],
+  );
 
-  const checkEmailVerification = useCallback(async () => {
-    const current = auth.currentUser;
-    if (!current) {
-      throw new Error('Please sign in again to check verification status.');
-    }
-    await current.reload();
-    if (!current.emailVerified) {
-      throw new Error('Your email is not verified yet. Please click the verification link sent to your inbox (and check Spam), then try again.');
-    }
-    await current.getIdToken(true);
-    const pending = consumePendingProfile(current.email);
-    const profile = await ensureUserProfileDoc(current, pending);
-    setUserState({
-      id: profile.uid,
-      name: profile.name,
-      email: profile.email,
-      institution: profile.institution,
-      role: profile.role,
+  const login = useCallback(
+    async (email: string, password: string): Promise<AuthActionResult> => {
+      const res = await apiRequest<ServerAuthResponse>('/api/auth/login', {
+        method: 'POST',
+        authenticated: false,
+        body: { email: email.trim(), password },
+      });
+      return handleServerAuthResponse(res);
+    },
+    [handleServerAuthResponse],
+  );
+
+  const register = useCallback(
+    async (details: RegisterDetails): Promise<AuthActionResult> => {
+      const res = await apiRequest<ServerAuthResponse>('/api/auth/register', {
+        method: 'POST',
+        authenticated: false,
+        body: {
+          name: details.name.trim(),
+          email: details.email.trim(),
+          password: details.password,
+          institution: (details.institution ?? '').trim(),
+          role: (details.role ?? 'Student').trim() || 'Student',
+        },
+      });
+      return handleServerAuthResponse(res);
+    },
+    [handleServerAuthResponse],
+  );
+
+  const verifyEmail = useCallback(
+    async (email: string, code: string) => {
+      const res = await apiRequest<AuthSuccessPayload>('/api/auth/verify-email', {
+        method: 'POST',
+        authenticated: false,
+        body: { email: email.trim(), code: code.trim() },
+      });
+      await applyAuthenticatedUser(res.user, res.access_token);
+    },
+    [applyAuthenticatedUser],
+  );
+
+  const resendVerification = useCallback(async (email: string): Promise<AuthActionResult> => {
+    const res = await apiRequest<VerificationRequiredPayload>('/api/auth/resend-verification', {
+      method: 'POST',
+      authenticated: false,
+      body: { email: email.trim() },
     });
-    setIsAuthenticated(true);
-  }, []);
-
-  const resendVerification = useCallback(async (): Promise<string> => {
-    const current = auth.currentUser;
-    if (!current) {
-      throw new Error('Please sign in first to resend the verification email.');
-    }
-    try {
-      await sendEmailVerification(current);
-      return 'A new verification link has been sent to your email.';
-    } catch (err) {
-      throw formatFirebaseAuthError(err);
-    }
+    return {
+      verificationRequired: true,
+      email: res.email,
+      purpose: res.purpose,
+      message: res.message,
+      deliveryMode: res.delivery_mode,
+      previewOtp: res.preview_otp,
+    };
   }, []);
 
   const logout = useCallback(async () => {
-    clearFirestoreUserCache();
-    await signOut(auth);
+    try {
+      await apiRequest('/api/auth/logout', { method: 'POST', authenticated: false });
+    } catch {
+      // Clear local session regardless of network reachability
+    }
+    setAccessToken(null);
+    setOfflineUserEmail(null);
     setUserState(DEFAULT_USER);
     setIsAuthenticated(false);
     setLastAnalysisState(null);
@@ -345,22 +292,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setUserState((previous) => ({ ...previous, ...patch }));
   }, []);
 
-  const updateProfile = useCallback(async (patch: {
-    name: string;
-    institution: string;
-    role: string;
-  }): Promise<UserProfile> => {
-    const updated = await updateUserProfileDoc(patch);
-    const nextUser: UserProfile = {
-      id: updated.uid,
-      name: updated.name,
-      email: updated.email,
-      institution: updated.institution,
-      role: updated.role,
-    };
-    setUserState(nextUser);
-    return nextUser;
-  }, []);
+  const updateProfile = useCallback(
+    async (patch: { name: string; institution: string; role: string }): Promise<UserProfile> => {
+      const res = await apiRequest<{ user: UserProfile }>('/api/auth/profile', {
+        method: 'PATCH',
+        body: patch,
+      });
+      setUserState(res.user);
+      await saveOfflineProfile({
+        name: res.user.name,
+        email: res.user.email,
+        institution: res.user.institution,
+        role: res.user.role,
+      });
+      return res.user;
+    },
+    [],
+  );
 
   const setEditor = useCallback((patch: Partial<EditorPrefs>) => {
     setEditorState((previous) => ({ ...previous, ...patch }));
@@ -386,7 +334,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       authLoading,
       login,
       register,
-      checkEmailVerification,
+      verifyEmail,
       resendVerification,
       logout,
     }),
@@ -403,7 +351,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       authLoading,
       login,
       register,
-      checkEmailVerification,
+      verifyEmail,
       resendVerification,
       logout,
     ],

@@ -6,17 +6,40 @@ import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import {
+  createAuthService,
+  createEnvEmailSender,
+  hasConfiguredEmailProvider,
+  toPublicUser,
+  type StoredUser,
+} from './server/authOtp.ts';
+import { generateCodingoReply } from './server/codingoEngine.ts';
+import {
   analyzeCppSourceWithAI,
   evaluatePracticeAnswer,
   selectAdaptiveQuestion,
   TAXONOMY_MAP,
 } from './server/debugmindData.ts';
-import { generateCodingoReply, type CodingoContextData } from './server/codingoEngine.ts';
+import { createPersistentAppStore } from './server/persistence.ts';
 import {
-  createFirebaseTokenVerifier,
+  buildClearSessionCookieHeader,
+  buildSessionCookieHeader,
+  extractAuthHeaderFromRequest,
+  isRequestSecure,
+  isSafeCookieMutation,
   resolveQuestionBankItem,
-  type VerifiedFirebaseCaller,
-} from './server/firebaseAuth.ts';
+} from './server/serverAuth.ts';
+import {
+  computeActivityTimeline,
+  computeCategoryStats,
+  computeCodingoContext,
+  computeDistribution,
+  computeHistory,
+  computeMisconceptionProfile,
+  computeOverview,
+  computePilotResults,
+  computeRecentActivity,
+  computeRecommendation,
+} from './src/services/progressAnalytics.ts';
 
 const SERVER_ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.join(SERVER_ROOT_DIR, '.env') });
@@ -25,7 +48,7 @@ if (fs.existsSync(path.join(SERVER_ROOT_DIR, '.env.local'))) {
 }
 
 interface AuthenticatedRequest extends Request {
-  firebaseUser?: VerifiedFirebaseCaller;
+  currentUser?: StoredUser;
 }
 
 function createApiError(status: number, message: string): Error & { status: number } {
@@ -63,81 +86,24 @@ function getAllowedOrigins(): Set<string> {
   return allowed;
 }
 
-function sanitizeCodingoContext(
-  raw: unknown,
-  caller: VerifiedFirebaseCaller,
-): CodingoContextData {
-  const fallback: CodingoContextData = {
-    profile: {
-      name: caller.name,
-      institution: '',
-      role: 'Student',
-    },
-    code_analyzer: {
-      total_submissions: 0,
-      category_counts: [],
-      recent_submissions: [],
-    },
-    practice: {
-      total_attempted: 0,
-      total_solved: 0,
-      total_incorrect: 0,
-      accuracy_percent: null,
-      category_performance: [],
-      recent_attempts: [],
-    },
-  };
-
-  if (!raw || typeof raw !== 'object') return fallback;
-  const obj = raw as Partial<CodingoContextData>;
-  return {
-    profile: {
-      name: typeof obj.profile?.name === 'string' && obj.profile.name.trim()
-        ? obj.profile.name.trim().slice(0, 100)
-        : caller.name,
-      institution: typeof obj.profile?.institution === 'string'
-        ? obj.profile.institution.trim().slice(0, 150)
-        : '',
-      role: typeof obj.profile?.role === 'string'
-        ? obj.profile.role.trim().slice(0, 150)
-        : 'Student',
-    },
-    code_analyzer: {
-      total_submissions: Number(obj.code_analyzer?.total_submissions) || 0,
-      category_counts: Array.isArray(obj.code_analyzer?.category_counts)
-        ? obj.code_analyzer.category_counts.slice(0, 18)
-        : [],
-      recent_submissions: Array.isArray(obj.code_analyzer?.recent_submissions)
-        ? obj.code_analyzer.recent_submissions.slice(0, 10)
-        : [],
-    },
-    practice: {
-      total_attempted: Number(obj.practice?.total_attempted) || 0,
-      total_solved: Number(obj.practice?.total_solved) || 0,
-      total_incorrect: Number(obj.practice?.total_incorrect) || 0,
-      accuracy_percent:
-        typeof obj.practice?.accuracy_percent === 'number'
-          ? obj.practice.accuracy_percent
-          : null,
-      category_performance: Array.isArray(obj.practice?.category_performance)
-        ? obj.practice.category_performance.slice(0, 18)
-        : [],
-      recent_attempts: Array.isArray(obj.practice?.recent_attempts)
-        ? obj.practice.recent_attempts.slice(0, 10)
-        : [],
-    },
-  };
-}
-
 async function startServer() {
-  const tokenVerifier = createFirebaseTokenVerifier(SERVER_ROOT_DIR);
+  const store = await createPersistentAppStore({ workspaceRoot: SERVER_ROOT_DIR });
+  const requireEmailOtp = hasConfiguredEmailProvider(process.env);
+  const authService = createAuthService({
+    store: store.authStore,
+    secret: store.secret,
+    sendEmail: createEnvEmailSender(process.env),
+    requireEmailOtp,
+  });
+
   console.log(
-    `[DebugMind Auth] Firebase Auth & Firestore mode (${tokenVerifier.projectId ?? 'unconfigured'})`,
+    `[DebugMind Store] Running in ${store.mode} mode (${store.mode === 'file' ? store.dataFile : 'PostgreSQL'}) | emailOtp=${requireEmailOtp}`,
   );
 
   async function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
     try {
-      req.firebaseUser = await tokenVerifier.verifyBearer(req.headers.authorization);
+      const authHeader = extractAuthHeaderFromRequest(req);
+      req.currentUser = await authService.authenticateBearer(authHeader);
       next();
     } catch (err) {
       const authErr = err as { status?: number; message?: string };
@@ -148,29 +114,137 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   const allowedOrigins = getAllowedOrigins();
+
   app.use('/api', (req, res, next) => {
     const origin = req.headers.origin;
     if (origin && allowedOrigins.has(origin)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
       if (req.method === 'OPTIONS') {
         res.status(204).end();
         return;
       }
     }
+    if (!isSafeCookieMutation(req, allowedOrigins)) {
+      res.status(403).json({ detail: 'Cross-site request rejected.' });
+      return;
+    }
     next();
   });
+
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/health', (_req, res) => {
     res.json({
       status: 'healthy',
       service: 'DebugMind API',
-      auth_mode: 'firebase',
-      storage_mode: 'firestore',
+      auth_mode: 'server',
+      storage_mode: store.mode,
     });
+  });
+
+  // ============================================================
+  // AUTHENTICATION ROUTES
+  // ============================================================
+  app.post('/api/auth/register', async (req, res) => {
+    try {
+      const result = await authService.register({
+        name: String(req.body?.name ?? ''),
+        email: String(req.body?.email ?? ''),
+        password: String(req.body?.password ?? ''),
+        institution: typeof req.body?.institution === 'string' ? req.body.institution : '',
+        role: typeof req.body?.role === 'string' ? req.body.role : 'Student',
+      });
+      if ('access_token' in result) {
+        res.setHeader(
+          'Set-Cookie',
+          buildSessionCookieHeader(result.access_token, isRequestSecure(req)),
+        );
+      }
+      res.json(result);
+    } catch (err) {
+      handleApiError(res, err);
+    }
+  });
+
+  app.post('/api/auth/login', async (req, res) => {
+    try {
+      const result = await authService.login({
+        email: String(req.body?.email ?? ''),
+        password: String(req.body?.password ?? ''),
+      });
+      if ('access_token' in result) {
+        res.setHeader(
+          'Set-Cookie',
+          buildSessionCookieHeader(result.access_token, isRequestSecure(req)),
+        );
+      }
+      res.json(result);
+    } catch (err) {
+      handleApiError(res, err);
+    }
+  });
+
+  app.post('/api/auth/verify-email', async (req, res) => {
+    try {
+      const result = await authService.verifyEmail({
+        email: String(req.body?.email ?? ''),
+        code: String(req.body?.code ?? ''),
+      });
+      res.setHeader(
+        'Set-Cookie',
+        buildSessionCookieHeader(result.access_token, isRequestSecure(req)),
+      );
+      res.json(result);
+    } catch (err) {
+      handleApiError(res, err);
+    }
+  });
+
+  app.post('/api/auth/resend-verification', async (req, res) => {
+    try {
+      const result = await authService.resendVerification({
+        email: String(req.body?.email ?? ''),
+      });
+      res.json(result);
+    } catch (err) {
+      handleApiError(res, err);
+    }
+  });
+
+  app.get('/api/auth/session', async (req, res) => {
+    try {
+      const authHeader = extractAuthHeaderFromRequest(req);
+      const user = await authService.authenticateBearer(authHeader);
+      res.json({ authenticated: true, user: toPublicUser(user) });
+    } catch {
+      res.json({ authenticated: false, user: null });
+    }
+  });
+
+  app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
+    res.json({ user: toPublicUser(req.currentUser!) });
+  });
+
+  app.patch('/api/auth/profile', requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const user = await authService.updateProfile(req.currentUser!.id, {
+        name: typeof req.body?.name === 'string' ? req.body.name : undefined,
+        institution: typeof req.body?.institution === 'string' ? req.body.institution : undefined,
+        role: typeof req.body?.role === 'string' ? req.body.role : undefined,
+      });
+      res.json({ user });
+    } catch (err) {
+      handleApiError(res, err);
+    }
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    res.setHeader('Set-Cookie', buildClearSessionCookieHeader(isRequestSecure(req)));
+    res.json({ ok: true });
   });
 
   // ============================================================
@@ -182,6 +256,7 @@ async function startServer() {
       if (!code.trim() || code.length > 20_000) {
         throw createApiError(400, 'Submitted C++ code must be between 1 and 20,000 characters.');
       }
+
       const {
         issues,
         classification,
@@ -193,6 +268,16 @@ async function startServer() {
       } = await analyzeCppSourceWithAI(code);
       const id = crypto.randomUUID().replace(/-/g, '');
       const submitted_at = new Date().toISOString();
+
+      await store.addAnalysis({
+        id,
+        user_id: req.currentUser!.id,
+        submitted_at,
+        predicted_category: classification.predicted_category,
+        category_name: classification.category_name,
+        confidence: classification.confidence,
+        issue_count: issues.length,
+      });
 
       res.json({
         id,
@@ -212,9 +297,9 @@ async function startServer() {
   });
 
   // ============================================================
-  // PRACTICE QUESTIONS (STATELESS ACROSS SERVER RESTARTS)
+  // PRACTICE QUESTIONS
   // ============================================================
-  app.post('/api/questions/generate', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.post('/api/questions/generate', requireAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const difficulty = req.body?.difficulty;
       const category = req.body?.category ?? null;
@@ -225,23 +310,27 @@ async function startServer() {
         throw createApiError(400, 'Unknown category.');
       }
 
+      const userId = req.currentUser!.id;
+      const userAttempts = store.state.attempts.filter((a) => a.user_id === userId);
       const excludeQuestionId =
         typeof req.body?.exclude_question_id === 'string' ? req.body.exclude_question_id : null;
-      const lastItemId = excludeQuestionId
-        ? resolveQuestionBankItem(excludeQuestionId)?.id ?? null
-        : null;
+      const issuedExclude = excludeQuestionId
+        ? store.state.issuedQuestions.find(
+            (q) => q.question_id === excludeQuestionId && q.user_id === userId,
+          )?.item.id
+        : undefined;
+      const lastItemId =
+        issuedExclude ??
+        (excludeQuestionId ? resolveQuestionBankItem(excludeQuestionId)?.id ?? null : null);
 
-      const recentItemIds = Array.isArray(req.body?.recent_item_ids)
-        ? req.body.recent_item_ids.map(String).slice(0, 200)
-        : [];
-      const categoryStats = Array.isArray(req.body?.category_stats)
-        ? req.body.category_stats
-            .filter(
-              (c: unknown): c is { category: string; attempted: number; solved: number } =>
-                Boolean(c && typeof c === 'object' && 'category' in c),
-            )
-            .slice(0, 18)
-        : [];
+      const recentItemIds = userAttempts
+        .slice(-150)
+        .map((a) => (a.question_id.includes('__') ? a.question_id.split('__')[0] : a.question_id));
+      const categoryStats = computeCategoryStats(userAttempts).map((c) => ({
+        category: c.category,
+        attempted: c.attempted,
+        solved: c.solved,
+      }));
 
       const selected = selectAdaptiveQuestion({
         difficulty,
@@ -255,6 +344,12 @@ async function startServer() {
       }
 
       const question_id = `${selected.id}__${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
+      await store.addIssuedQuestion({
+        question_id,
+        user_id: userId,
+        item: selected,
+        issued_at: new Date().toISOString(),
+      });
 
       res.json({
         question_id,
@@ -271,15 +366,30 @@ async function startServer() {
     }
   });
 
-  app.post('/api/questions/validate', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.post('/api/questions/validate', requireAuth, async (req: AuthenticatedRequest, res) => {
     try {
+      const userId = req.currentUser!.id;
       const questionId = String(req.body?.question_id ?? '');
       const answer = String(req.body?.answer ?? '');
-      const item = resolveQuestionBankItem(questionId);
+
+      const issued = store.state.issuedQuestions.find(
+        (q) => q.question_id === questionId && q.user_id === userId,
+      );
+      const item = issued?.item ?? resolveQuestionBankItem(questionId);
       if (!item) {
         throw createApiError(404, 'Question not found or no longer available.');
       }
+
       const correct = evaluatePracticeAnswer(item, answer);
+      await store.addAttempt({
+        id: crypto.randomUUID().replace(/-/g, ''),
+        user_id: userId,
+        question_id: questionId,
+        target_category: item.target_category,
+        difficulty: item.difficulty,
+        correct,
+        submitted_at: new Date().toISOString(),
+      });
 
       res.json({
         correct,
@@ -292,8 +402,12 @@ async function startServer() {
   });
 
   app.post('/api/questions/validate-generation', requireAuth, (req: AuthenticatedRequest, res) => {
+    const userId = req.currentUser!.id;
     const questionId = String(req.body?.question_id ?? '');
-    const item = resolveQuestionBankItem(questionId);
+    const issued = store.state.issuedQuestions.find(
+      (q) => q.question_id === questionId && q.user_id === userId,
+    );
+    const item = issued?.item ?? resolveQuestionBankItem(questionId);
     if (!item) {
       res.json({
         question_id: questionId,
@@ -316,6 +430,245 @@ async function startServer() {
   });
 
   // ============================================================
+  // PROGRESS & ANALYTICS
+  // ============================================================
+  function getUserRecords(userId: number) {
+    return {
+      analyses: store.state.analyses.filter((a) => a.user_id === userId),
+      attempts: store.state.attempts.filter((p) => p.user_id === userId),
+      pilots: store.state.pilots.filter((pi) => pi.user_id === userId),
+    };
+  }
+
+  app.get('/api/progress/overview', requireAuth, (req: AuthenticatedRequest, res) => {
+    const { analyses, attempts } = getUserRecords(req.currentUser!.id);
+    res.json(computeOverview(analyses, attempts));
+  });
+
+  app.get('/api/progress/categories', requireAuth, (req: AuthenticatedRequest, res) => {
+    const { attempts } = getUserRecords(req.currentUser!.id);
+    res.json(computeCategoryStats(attempts));
+  });
+
+  app.get('/api/progress/timeline', requireAuth, (req: AuthenticatedRequest, res) => {
+    const rawDays = Number(req.query.days ?? 14);
+    const { analyses, attempts } = getUserRecords(req.currentUser!.id);
+    res.json(computeActivityTimeline(analyses, attempts, rawDays));
+  });
+
+  app.get('/api/progress/recent', requireAuth, (req: AuthenticatedRequest, res) => {
+    const { analyses, attempts } = getUserRecords(req.currentUser!.id);
+    res.json(computeRecentActivity(analyses, attempts));
+  });
+
+  app.get('/api/progress/history', requireAuth, (req: AuthenticatedRequest, res) => {
+    const { attempts } = getUserRecords(req.currentUser!.id);
+    res.json(computeHistory(attempts));
+  });
+
+  app.get('/api/progress/recommendation', requireAuth, (req: AuthenticatedRequest, res) => {
+    const { analyses, attempts } = getUserRecords(req.currentUser!.id);
+    res.json(computeRecommendation(analyses, attempts));
+  });
+
+  app.get('/api/progress/distribution', requireAuth, (req: AuthenticatedRequest, res) => {
+    const { analyses, attempts } = getUserRecords(req.currentUser!.id);
+    res.json(computeDistribution(analyses, attempts));
+  });
+
+  app.get('/api/progress/profile', requireAuth, (req: AuthenticatedRequest, res) => {
+    const { analyses, attempts } = getUserRecords(req.currentUser!.id);
+    res.json(computeMisconceptionProfile(analyses, attempts));
+  });
+
+  app.get('/api/progress/pilot', requireAuth, (req: AuthenticatedRequest, res) => {
+    const studyName =
+      typeof req.query.study_name === 'string' && req.query.study_name.trim()
+        ? req.query.study_name.trim()
+        : undefined;
+    const { pilots } = getUserRecords(req.currentUser!.id);
+    res.json(computePilotResults(pilots, studyName));
+  });
+
+  app.post('/api/progress/pilot', requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const study_name = String(req.body?.study_name ?? '').trim().slice(0, 100);
+      const category = String(req.body?.category ?? '').trim();
+      const phase = req.body?.phase === 'after' ? 'after' : req.body?.phase === 'before' ? 'before' : null;
+      const total_questions = Number(req.body?.total_questions);
+      const errors = Number(req.body?.errors);
+
+      if (!study_name) {
+        throw createApiError(400, 'Study name is required.');
+      }
+      if (!TAXONOMY_MAP.has(category)) {
+        throw createApiError(400, 'Unknown misconception category.');
+      }
+      if (!phase) {
+        throw createApiError(400, 'Phase must be before or after.');
+      }
+      if (!Number.isInteger(total_questions) || total_questions <= 0 || total_questions > 10_000) {
+        throw createApiError(400, 'Total questions must be a positive integer.');
+      }
+      if (!Number.isInteger(errors) || errors < 0 || errors > total_questions) {
+        throw createApiError(400, 'Errors must be an integer between 0 and total questions.');
+      }
+
+      await store.upsertPilot({
+        user_id: req.currentUser!.id,
+        study_name,
+        category,
+        phase,
+        total_questions,
+        errors,
+        recorded_at: new Date().toISOString(),
+      });
+
+      res.json({ saved: true });
+    } catch (err) {
+      handleApiError(res, err);
+    }
+  });
+
+  app.post('/api/progress/sync', requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const userId = req.currentUser!.id;
+      const existingAnalyses = new Set(
+        store.state.analyses.filter((a) => a.user_id === userId).map((a) => a.id),
+      );
+      const existingAttempts = new Set(
+        store.state.attempts.filter((a) => a.user_id === userId).map((a) => a.id),
+      );
+      const existingPilots = new Set(
+        store.state.pilots
+          .filter((p) => p.user_id === userId)
+          .map((p) => `${p.study_name}::${p.category}::${p.phase}`),
+      );
+
+      let synced_analyses = 0;
+      let synced_attempts = 0;
+      let synced_pilots = 0;
+
+      const rawAnalyses = Array.isArray(req.body?.analyses) ? req.body.analyses.slice(0, 500) : [];
+      for (const raw of rawAnalyses) {
+        if (!raw || typeof raw !== 'object') continue;
+        const r = raw as Record<string, unknown>;
+        const id = typeof r.id === 'string' ? r.id.trim().slice(0, 64) : '';
+        if (!id || existingAnalyses.has(id)) continue;
+        const submitted_at =
+          typeof r.submitted_at === 'string' && r.submitted_at.trim()
+            ? r.submitted_at.trim().slice(0, 40)
+            : new Date().toISOString();
+        const predicted_category =
+          typeof r.predicted_category === 'string' && TAXONOMY_MAP.has(r.predicted_category)
+            ? r.predicted_category
+            : null;
+        const category_name =
+          typeof r.category_name === 'string' && r.category_name.trim()
+            ? r.category_name.trim().slice(0, 120)
+            : 'Uncategorized';
+        const confidence =
+          typeof r.confidence === 'string' && r.confidence.trim()
+            ? r.confidence.trim().slice(0, 32)
+            : 'medium';
+        const issue_count = Math.max(0, Math.min(1000, Math.floor(Number(r.issue_count) || 0)));
+
+        await store.addAnalysis({
+          id,
+          user_id: userId,
+          submitted_at,
+          predicted_category,
+          category_name,
+          confidence,
+          issue_count,
+        });
+        existingAnalyses.add(id);
+        synced_analyses += 1;
+      }
+
+      const rawAttempts = Array.isArray(req.body?.attempts) ? req.body.attempts.slice(0, 500) : [];
+      for (const raw of rawAttempts) {
+        if (!raw || typeof raw !== 'object') continue;
+        const r = raw as Record<string, unknown>;
+        const id = typeof r.id === 'string' ? r.id.trim().slice(0, 64) : '';
+        const question_id =
+          typeof r.question_id === 'string' ? r.question_id.trim().slice(0, 120) : '';
+        const target_category =
+          typeof r.target_category === 'string' ? r.target_category.trim() : '';
+        const difficulty =
+          r.difficulty === 'Easy' || r.difficulty === 'Medium' || r.difficulty === 'Hard'
+            ? r.difficulty
+            : 'Medium';
+        if (!id || !question_id || !TAXONOMY_MAP.has(target_category) || existingAttempts.has(id)) {
+          continue;
+        }
+        const submitted_at =
+          typeof r.submitted_at === 'string' && r.submitted_at.trim()
+            ? r.submitted_at.trim().slice(0, 40)
+            : new Date().toISOString();
+
+        await store.addAttempt({
+          id,
+          user_id: userId,
+          question_id,
+          target_category,
+          difficulty,
+          correct: Boolean(r.correct),
+          submitted_at,
+        });
+        existingAttempts.add(id);
+        synced_attempts += 1;
+      }
+
+      const rawPilots = Array.isArray(req.body?.pilots) ? req.body.pilots.slice(0, 200) : [];
+      for (const raw of rawPilots) {
+        if (!raw || typeof raw !== 'object') continue;
+        const r = raw as Record<string, unknown>;
+        const study_name =
+          typeof r.study_name === 'string' ? r.study_name.trim().slice(0, 100) : '';
+        const category = typeof r.category === 'string' ? r.category.trim() : '';
+        const phase = r.phase === 'after' ? 'after' : r.phase === 'before' ? 'before' : null;
+        const total_questions = Number(r.total_questions);
+        const errors = Number(r.errors);
+        if (
+          !study_name ||
+          !TAXONOMY_MAP.has(category) ||
+          !phase ||
+          !Number.isInteger(total_questions) ||
+          total_questions <= 0 ||
+          total_questions > 10_000 ||
+          !Number.isInteger(errors) ||
+          errors < 0 ||
+          errors > total_questions
+        ) {
+          continue;
+        }
+        const key = `${study_name}::${category}::${phase}`;
+        if (existingPilots.has(key)) continue;
+
+        await store.upsertPilot({
+          user_id: userId,
+          study_name,
+          category,
+          phase,
+          total_questions,
+          errors,
+          recorded_at:
+            typeof r.recorded_at === 'string' && r.recorded_at.trim()
+              ? r.recorded_at.trim().slice(0, 40)
+              : new Date().toISOString(),
+        });
+        existingPilots.add(key);
+        synced_pilots += 1;
+      }
+
+      res.json({ synced_analyses, synced_attempts, synced_pilots });
+    } catch (err) {
+      handleApiError(res, err);
+    }
+  });
+
+  // ============================================================
   // CODINGO ASSISTANT
   // ============================================================
   app.post('/api/codingo/chat', requireAuth, async (req: AuthenticatedRequest, res) => {
@@ -325,7 +678,17 @@ async function startServer() {
       return;
     }
 
-    const context = sanitizeCodingoContext(req.body?.context, req.firebaseUser!);
+    const user = req.currentUser!;
+    const { analyses, attempts } = getUserRecords(user.id);
+    const context = computeCodingoContext(
+      {
+        name: user.name,
+        institution: user.institution,
+        role: user.role,
+      },
+      analyses,
+      attempts,
+    );
 
     try {
       const reply = await generateCodingoReply(question, context);

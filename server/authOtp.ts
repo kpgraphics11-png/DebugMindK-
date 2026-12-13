@@ -329,6 +329,12 @@ export function resolveResendFrom(rawFrom: string | undefined, fromName: string)
   return candidate;
 }
 
+export function hasConfiguredEmailProvider(env: NodeJS.ProcessEnv = process.env): boolean {
+  const smtp = normalizeSmtpConfig(env);
+  const resendApiKey = stripSurroundingQuotes(env.RESEND_API_KEY || env.DEBUGMIND_EMAIL_API_KEY);
+  return Boolean((smtp.email && smtp.password) || resendApiKey);
+}
+
 export function createEnvEmailSender(
   env: NodeJS.ProcessEnv = process.env,
   fetchFn: typeof fetch = fetch,
@@ -533,6 +539,7 @@ export interface AuthServiceOptions {
   store: AuthStore;
   secret: Buffer;
   sendEmail: EmailSender;
+  requireEmailOtp?: boolean;
   now?: () => number;
   generateOtp?: () => string;
 }
@@ -557,6 +564,7 @@ export function createAuthService(options: AuthServiceOptions) {
     store,
     secret,
     sendEmail,
+    requireEmailOtp = true,
     now = () => Math.floor(Date.now() / 1000),
     generateOtp = generateSixDigitOtp,
   } = options;
@@ -657,9 +665,21 @@ export function createAuthService(options: AuthServiceOptions) {
           role: role || 'Student',
           password_salt: saltHex,
           password_hash: passwordHash,
-          email_verified: false,
+          email_verified: !requireEmailOtp,
           created_at: timestamp,
         });
+
+    if (!requireEmailOtp) {
+      const verifiedUser = user.email_verified
+        ? user
+        : ((await store.markEmailVerified(email)) ?? user);
+      await store.deleteOtp(email);
+      return {
+        access_token: createAccessToken(secret, verifiedUser.id, now()),
+        token_type: 'bearer',
+        user: toPublicUser(verifiedUser),
+      };
+    }
 
     try {
       const delivery = await issueOtp(email, 'register', name, true);
@@ -706,6 +726,18 @@ export function createAuthService(options: AuthServiceOptions) {
 
     if (!verifyPassword(password, user.password_salt, user.password_hash)) {
       throw createAuthError(401, 'Incorrect password. Please double-check your password and try again.');
+    }
+
+    if (!requireEmailOtp) {
+      const verifiedUser = user.email_verified
+        ? user
+        : ((await store.markEmailVerified(email)) ?? user);
+      await store.deleteOtp(email);
+      return {
+        access_token: createAccessToken(secret, verifiedUser.id, now()),
+        token_type: 'bearer',
+        user: toPublicUser(verifiedUser),
+      };
     }
 
     const purpose: OtpPurpose = user.email_verified ? 'login' : 'register';

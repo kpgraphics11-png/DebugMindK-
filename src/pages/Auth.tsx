@@ -7,9 +7,8 @@ export function Auth() {
   const {
     login,
     register,
-    checkEmailVerification,
+    verifyEmail,
     resendVerification,
-    logout,
     isAuthenticated,
   } = useApp();
 
@@ -22,6 +21,9 @@ export function Auth() {
 
   const [verificationMode, setVerificationMode] = useState(false);
   const [verificationEmail, setVerificationEmail] = useState('');
+  const [otpPurpose, setOtpPurpose] = useState<'register' | 'login'>('register');
+  const [otpCode, setOtpCode] = useState('');
+  const [previewOtp, setPreviewOtp] = useState<string | undefined>(undefined);
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -58,10 +60,13 @@ export function Auth() {
 
       if (result.verificationRequired) {
         setVerificationEmail(result.email || email.trim());
+        setOtpPurpose(result.purpose || 'register');
+        setPreviewOtp(result.previewOtp);
+        setOtpCode('');
         setVerificationMode(true);
         setSuccess(
           result.message ||
-            'A verification link has been sent to your email address.',
+            'A 6-digit verification code has been sent to your email.',
         );
         return;
       }
@@ -74,16 +79,17 @@ export function Auth() {
     }
   }
 
-  async function handleVerifyCheck() {
+  async function handleVerifyOtp(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
     setError('');
     setSuccess('');
     setLoading(true);
 
     try {
-      await checkEmailVerification();
+      await verifyEmail(verificationEmail, otpCode);
       navigate('/', { replace: true });
     } catch (err) {
-      setError(getErrorMessage(err, 'Email verification check failed.'));
+      setError(getErrorMessage(err, 'Verification failed. Please check the code.'));
     } finally {
       setLoading(false);
     }
@@ -95,10 +101,11 @@ export function Auth() {
     setLoading(true);
 
     try {
-      const message = await resendVerification();
-      setSuccess(message);
+      const result = await resendVerification(verificationEmail);
+      setPreviewOtp(result.previewOtp);
+      setSuccess(result.message || 'A new verification code has been sent.');
     } catch (err) {
-      setError(getErrorMessage(err, 'Could not resend the verification email.'));
+      setError(getErrorMessage(err, 'Could not resend verification code.'));
     } finally {
       setLoading(false);
     }
@@ -123,17 +130,40 @@ export function Auth() {
               <div className="mb-5 text-center">
                 <ShieldCheck className="mx-auto mb-3 h-10 w-10 text-cyan-400" />
                 <h2 className="text-xl font-semibold text-white">
-                  Verify your email
+                  {otpPurpose === 'login' ? 'Enter login OTP' : 'Verify your email'}
                 </h2>
                 <p className="mt-2 text-sm text-slate-400">
-                  Open the verification link sent to
+                  Enter the 6-digit code sent to
                 </p>
                 <p className="mt-1 break-all text-sm font-medium text-cyan-400">
                   {verificationEmail}
                 </p>
               </div>
 
-              <div className="space-y-4">
+              <form onSubmit={handleVerifyOtp} className="space-y-4">
+                <label className="block">
+                  <span className="mb-1.5 block text-xs font-medium text-slate-300">
+                    6-digit verification code
+                  </span>
+                  <input
+                    className="input-field text-center font-mono text-lg tracking-[0.35em]"
+                    value={otpCode}
+                    onChange={(event) =>
+                      setOtpCode(event.target.value.replace(/\D/g, '').slice(0, 6))
+                    }
+                    placeholder="000000"
+                    inputMode="numeric"
+                    maxLength={6}
+                    required
+                  />
+                </label>
+
+                {previewOtp && (
+                  <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-300">
+                    Preview OTP code: <span className="font-mono font-bold">{previewOtp}</span>
+                  </p>
+                )}
+
                 {error && (
                   <p role="alert" className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">
                     {error}
@@ -147,15 +177,14 @@ export function Auth() {
                 )}
 
                 <button
-                  type="button"
+                  type="submit"
                   disabled={loading}
-                  onClick={() => void handleVerifyCheck()}
                   className="btn-primary w-full"
                 >
                   {loading && <Loader2 className="h-4 w-4 animate-spin" />}
-                  {loading ? 'Checking...' : "I've verified — Sign in"}
+                  {loading ? 'Verifying...' : 'Verify & continue'}
                 </button>
-              </div>
+              </form>
 
               <div className="mt-5 text-center">
                 <button
@@ -164,7 +193,7 @@ export function Auth() {
                   onClick={() => void handleResend()}
                   className="text-sm font-semibold text-cyan-400 hover:text-cyan-300 disabled:opacity-50"
                 >
-                  Resend verification email
+                  Resend verification code
                 </button>
               </div>
 
@@ -173,7 +202,6 @@ export function Auth() {
                   type="button"
                   disabled={loading}
                   onClick={() => {
-                    void logout();
                     setVerificationMode(false);
                     setError('');
                     setSuccess('');
