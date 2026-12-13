@@ -1,21 +1,9 @@
-const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/+$/, '') ?? '';
+import { auth } from '@/firebase';
+
+const RAW_API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim() ?? '';
+const API_BASE = RAW_API_BASE.replace(/\/+$/, '').replace(/\/api$/i, '');
 
 export const IS_MOCK_MODE = false;
-
-// Keep bearer token in JavaScript memory (never in localStorage/sessionStorage).
-let memoryAuthToken: string | null = null;
-
-export function getAuthToken(): string | null {
-  return memoryAuthToken;
-}
-
-export function setAuthToken(token: string): void {
-  memoryAuthToken = token;
-}
-
-export function clearAuthToken(): void {
-  memoryAuthToken = null;
-}
 
 export class ApiError extends Error {
   status: number;
@@ -48,8 +36,9 @@ export async function apiRequest<T>(
     headers['Content-Type'] = 'application/json';
   }
 
-  if (authenticated && memoryAuthToken) {
-    headers.Authorization = `Bearer ${memoryAuthToken}`;
+  if (authenticated && auth.currentUser) {
+    const idToken = await auth.currentUser.getIdToken();
+    headers.Authorization = `Bearer ${idToken}`;
   }
 
   const response = await fetch(`${API_BASE}${endpoint}`, {
@@ -78,7 +67,9 @@ export async function apiRequest<T>(
         : trimmed && !isHtmlResponse
           ? trimmed
           : isHtmlResponse
-            ? `Server returned an unexpected response (${response.status}). Please try again.`
+            ? response.status === 404
+              ? 'Backend API endpoint not found (404). Make sure the Node server is running ("npm start") instead of a static-only site or "vite preview", or set VITE_API_BASE_URL to your backend URL.'
+              : `Server returned an unexpected response (${response.status}). Please try again.`
             : `Request failed with status ${response.status}`;
 
     throw new ApiError(detailMessage, response.status, parsed);

@@ -1,0 +1,216 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Hardened Global Helpers
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && 'email' in request.auth.token
+        && request.auth.token.email is string;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isOwnerVerified(userId) {
+      return isOwner(userId) && isEmailVerified();
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // =========================================================================
+    // Entity Validation Blueprints (Synchronized with firebase-blueprint.json)
+    // =========================================================================
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'name', 'email', 'institution', 'programmeRole', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'name', 'email', 'institution', 'programmeRole', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')
+        && data.institution is string && data.institution.size() <= 150
+        && data.programmeRole is string && data.programmeRole.size() <= 150
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCodeAnalysis(data, userId) {
+      return data.keys().hasAll(['ownerUid', 'predictedCategory', 'categoryName', 'confidence', 'issueCount', 'createdAt'])
+        && data.keys().hasOnly(['ownerUid', 'predictedCategory', 'categoryName', 'confidence', 'issueCount', 'createdAt'])
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.ownerUid == userId
+        && data.predictedCategory is string && data.predictedCategory.size() <= 16
+        && data.predictedCategory.matches('^(|M[1-9]|M1[0-8])$')
+        && data.categoryName is string && data.categoryName.size() >= 1 && data.categoryName.size() <= 120
+        && data.confidence is string && data.confidence.size() >= 3 && data.confidence.size() <= 16
+        && data.confidence in ['high', 'medium', 'low', 'insufficient']
+        && data.issueCount is int && data.issueCount >= 0 && data.issueCount <= 1000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPracticeAttempt(data, userId) {
+      return data.keys().hasAll(['ownerUid', 'questionId', 'targetCategory', 'difficulty', 'correct', 'createdAt'])
+        && data.keys().hasOnly(['ownerUid', 'questionId', 'targetCategory', 'difficulty', 'correct', 'createdAt'])
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.ownerUid == userId
+        && isValidId(data.questionId)
+        && data.targetCategory is string && data.targetCategory.size() >= 2 && data.targetCategory.size() <= 16
+        && data.targetCategory.matches('^(M[1-9]|M1[0-8])$')
+        && data.difficulty is string && data.difficulty.size() >= 4 && data.difficulty.size() <= 16
+        && data.difficulty in ['Easy', 'Medium', 'Hard']
+        && data.correct is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPilotStudy(data, userId) {
+      return data.keys().hasAll(['ownerUid', 'studyName', 'category', 'phase', 'totalQuestions', 'errors', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'studyName', 'category', 'phase', 'totalQuestions', 'errors', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.ownerUid == userId
+        && data.studyName is string && data.studyName.size() >= 1 && data.studyName.size() <= 100
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 16
+        && data.category.matches('^(M[1-9]|M1[0-8])$')
+        && data.phase is string && data.phase.size() >= 5 && data.phase.size() <= 16
+        && data.phase in ['before', 'after']
+        && data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 100000
+        && data.errors is int && data.errors >= 0 && data.errors <= data.totalQuestions
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function parentUserExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId))
+        && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+    }
+
+    // =========================================================================
+    // Users Collection (PII Isolated - Owner Only)
+    // =========================================================================
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId)
+        && isOwnerVerified(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == userId
+        && incoming().email == request.auth.token.email
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isOwnerVerified(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Learner edits profile details in Settings
+          (
+            incoming().email == existing().email
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'institution', 'programmeRole', 'updatedAt'])
+          ) ||
+          // Action 2: Google Auth sign-in syncs verified email without overwriting custom profile fields
+          (
+            incoming().email == request.auth.token.email
+            && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+
+      // -----------------------------------------------------------------------
+      // Analyses Subcollection
+      // -----------------------------------------------------------------------
+      match /analyses/{analysisId} {
+        allow get: if isValidId(userId) && isValidId(analysisId) && isOwner(userId) && existing().ownerUid == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerUid == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(analysisId)
+          && isOwnerVerified(userId)
+          && isValidCodeAnalysis(incoming(), userId)
+          && incoming().createdAt == request.time
+          && parentUserExists(userId);
+
+        allow update: if false;
+        allow delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // Practice Attempts Subcollection
+      // -----------------------------------------------------------------------
+      match /attempts/{attemptId} {
+        allow get: if isValidId(userId) && isValidId(attemptId) && isOwner(userId) && existing().ownerUid == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerUid == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(attemptId)
+          && isOwnerVerified(userId)
+          && isValidPracticeAttempt(incoming(), userId)
+          && incoming().createdAt == request.time
+          && parentUserExists(userId);
+
+        allow update: if false;
+        allow delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // Pilot Studies Subcollection
+      // -----------------------------------------------------------------------
+      match /pilots/{pilotId} {
+        allow get: if isValidId(userId) && isValidId(pilotId) && isOwner(userId) && existing().ownerUid == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerUid == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(pilotId)
+          && isOwnerVerified(userId)
+          && isValidPilotStudy(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId);
+
+        allow update: if isValidId(userId)
+          && isValidId(pilotId)
+          && isOwnerVerified(userId)
+          && isValidPilotStudy(incoming(), userId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().studyName == existing().studyName
+          && incoming().category == existing().category
+          && incoming().phase == existing().phase
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['totalQuestions', 'errors', 'updatedAt'])
+          && parentUserExists(userId);
+
+        allow delete: if false;
+      }
+    }
+  }
+}

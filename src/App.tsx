@@ -8,6 +8,7 @@ import { AIDiagnosis } from '@/pages/AIDiagnosis';
 import { PracticeArena } from '@/pages/PracticeArena';
 import { LearningAnalytics } from '@/pages/LearningAnalytics';
 import { Settings } from '@/pages/Settings';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { Codingo } from '@/pages/Codingo';
 
 function ProtectedRoutes() {
@@ -55,10 +56,12 @@ function ProtectedRoutes() {
 
 export default function App() {
   return (
-    <AppProvider>
-      <BrowserRouter>
-        <ProtectedRoutes />
-      </BrowserRouter>
-    </AppProvider>
+    <ErrorBoundary>
+      <AppProvider>
+        <BrowserRouter>
+          <ProtectedRoutes />
+        </BrowserRouter>
+      </AppProvider>
+    </ErrorBoundary>
   );
 }

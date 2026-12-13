@@ -217,6 +217,18 @@ function stripSurroundingQuotes(value: string | undefined): string {
   return trimmed;
 }
 
+function extractEmailAddress(rawValue: string): { email: string; displayName: string } {
+  const cleaned = stripSurroundingQuotes(rawValue);
+  const angleMatch = cleaned.match(/^(.*?)\s*<([^<>\s]+@[^<>\s]+)>$/);
+  if (angleMatch) {
+    return {
+      email: angleMatch[2].trim(),
+      displayName: stripSurroundingQuotes(angleMatch[1]).trim(),
+    };
+  }
+  return { email: cleaned.trim(), displayName: '' };
+}
+
 export function normalizeSmtpHost(rawHost: string | undefined, smtpEmail = ''): string {
   let host = stripSurroundingQuotes(rawHost).toLowerCase();
   host = host.replace(/^https?:\/\//, '').split('/')[0].split(':')[0].trim();
@@ -228,8 +240,12 @@ export function normalizeSmtpHost(rawHost: string | undefined, smtpEmail = ''): 
     host === 'mail.google.com' ||
     host === 'smtp.google.com'
   ) {
-    if (!host && smtpEmail && !smtpEmail.toLowerCase().endsWith('@gmail.com') && !smtpEmail.toLowerCase().endsWith('@googlemail.com')) {
-      return 'smtp.gmail.com';
+    const cleanEmail = smtpEmail.toLowerCase();
+    if (!host && (cleanEmail.endsWith('@outlook.com') || cleanEmail.endsWith('@hotmail.com') || cleanEmail.endsWith('@live.com'))) {
+      return 'smtp-mail.outlook.com';
+    }
+    if (!host && (cleanEmail.endsWith('@yahoo.com') || cleanEmail.endsWith('@yahoo.in'))) {
+      return 'smtp.mail.yahoo.com';
     }
     return 'smtp.gmail.com';
   }
@@ -237,14 +253,46 @@ export function normalizeSmtpHost(rawHost: string | undefined, smtpEmail = ''): 
 }
 
 export function normalizeSmtpConfig(env: NodeJS.ProcessEnv) {
-  const email = stripSurroundingQuotes(env.SMTP_EMAIL);
-  const host = normalizeSmtpHost(env.SMTP_HOST, email);
-  const rawPass = stripSurroundingQuotes(env.SMTP_APP_PASSWORD || env.SMTP_PASSWORD);
-  const password = host === 'smtp.gmail.com' ? rawPass.replace(/\s+/g, '') : rawPass;
-  const parsedPort = Number(stripSurroundingQuotes(env.SMTP_PORT) || 465);
+  const rawEmailField =
+    env.SMTP_EMAIL ||
+    env.SMTP_USER ||
+    env.SMTP_USERNAME ||
+    env.EMAIL_USER ||
+    env.MAIL_USER ||
+    env.GMAIL_USER ||
+    env.GMAIL_EMAIL;
+  const extracted = extractEmailAddress(rawEmailField ?? '');
+  const email = extracted.email;
+  const host = normalizeSmtpHost(env.SMTP_HOST || env.SMTP_SERVER || env.MAIL_HOST, email);
+  const rawPass = stripSurroundingQuotes(
+    env.SMTP_APP_PASSWORD ||
+      env.SMTP_PASSWORD ||
+      env.SMTP_PASS ||
+      env.EMAIL_APP_PASSWORD ||
+      env.EMAIL_PASSWORD ||
+      env.EMAIL_PASS ||
+      env.MAIL_PASS ||
+      env.GMAIL_APP_PASSWORD,
+  );
+  const isGmail =
+    host === 'smtp.gmail.com' ||
+    email.toLowerCase().endsWith('@gmail.com') ||
+    email.toLowerCase().endsWith('@googlemail.com');
+  const password = isGmail ? rawPass.replace(/\s+/g, '') : rawPass;
+  const parsedPort = Number(stripSurroundingQuotes(env.SMTP_PORT || env.MAIL_PORT) || 465);
   const port = Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 465;
-  const fromName = stripSurroundingQuotes(env.SMTP_FROM_NAME) || 'DebugMind';
-  return { email, password, host, port, fromName };
+  const secureEnv = stripSurroundingQuotes(env.SMTP_SECURE).toLowerCase();
+  const secure =
+    secureEnv === 'true' || secureEnv === '1'
+      ? true
+      : secureEnv === 'false' || secureEnv === '0'
+        ? false
+        : port === 465;
+  const fromName =
+    stripSurroundingQuotes(env.SMTP_FROM_NAME || env.EMAIL_FROM_NAME) ||
+    extracted.displayName ||
+    'DebugMind';
+  return { email, password, host, port, secure, fromName };
 }
 
 const CONSUMER_EMAIL_DOMAINS = new Set([
@@ -293,22 +341,28 @@ export function createEnvEmailSender(
 
     // 1. Primary: SMTP (works directly with Gmail + App Password or any custom SMTP server)
     if (smtp.email && smtp.password) {
-      const sendViaSmtp = async (port: number) => {
-        const timeoutMs = resendApiKey ? 5_000 : 10_000;
-        const transporter = nodemailer.createTransport({
+      const sendViaSmtp = async (port: number, secure: boolean) => {
+        const timeoutMs = resendApiKey ? 6_000 : 10_000;
+        const transportOpts = {
           host: smtp.host,
           port,
-          secure: port === 465,
+          secure,
+          requireTLS: !secure && port === 587,
+          family: 4,
           connectionTimeout: timeoutMs,
           greetingTimeout: timeoutMs,
-          socketTimeout: resendApiKey ? 7_000 : 15_000,
+          socketTimeout: resendApiKey ? 8_000 : 15_000,
+          tls: {
+            servername: smtp.host,
+          },
           auth: {
             user: smtp.email,
             pass: smtp.password,
           },
-        });
+        } as Parameters<typeof nodemailer.createTransport>[0];
+        const transporter = nodemailer.createTransport(transportOpts);
         await transporter.sendMail({
-          from: `"${smtp.fromName}" <${smtp.email}>`,
+          from: `"${fromName}" <${smtp.email}>`,
           to: message.to,
           subject: message.subject,
           text: message.text,
@@ -316,31 +370,51 @@ export function createEnvEmailSender(
         });
       };
 
-      try {
-        await sendViaSmtp(smtp.port);
-        return { mode: 'smtp' };
-      } catch (err) {
-        const rawMsg = err instanceof Error ? err.message : String(err);
-        const isNetworkError = /ETIMEDOUT|ECONNREFUSED|ECONNRESET|ENETUNREACH|EHOSTUNREACH|ESOCKET|Greeting never received|Connection timeout/i.test(rawMsg);
+      const portAttempts: Array<{ port: number; secure: boolean }> = [
+        { port: smtp.port, secure: smtp.secure },
+      ];
+      if (smtp.port === 465) {
+        portAttempts.push({ port: 587, secure: false });
+      } else if (smtp.port === 587) {
+        portAttempts.push({ port: 465, secure: true });
+      }
 
-        if (isNetworkError && smtp.port === 465 && !resendApiKey) {
-          try {
-            await sendViaSmtp(587);
-            return { mode: 'smtp' };
-          } catch {
-            // Fall through to throw clear SMTP error below
-          }
-        }
-
-        // If Render or another host blocks/fails SMTP and Resend is configured, fall back seamlessly to Resend HTTPS API
-        if (!resendApiKey) {
+      let lastSmtpErr: unknown = null;
+      for (const attempt of portAttempts) {
+        try {
+          await sendViaSmtp(attempt.port, attempt.secure);
+          return { mode: 'smtp' };
+        } catch (err) {
+          lastSmtpErr = err;
+          const rawMsg = err instanceof Error ? err.message : String(err);
+          console.warn(
+            `[DebugMind SMTP] Delivery via ${smtp.host}:${attempt.port} (secure=${attempt.secure}) failed: ${rawMsg}`,
+          );
           if (/535|Username and Password not accepted|Invalid login|EAUTH/i.test(rawMsg)) {
             throw new Error(
-              'SMTP login rejected. For Gmail, use a 16-character Google App Password in SMTP_APP_PASSWORD (with 2-Step Verification enabled), not your regular Gmail password.',
+              'SMTP login rejected by Gmail. Make sure SMTP_EMAIL and SMTP_APP_PASSWORD match the same Gmail account, 2-Step Verification is enabled, and SMTP_APP_PASSWORD is a 16-character Google App Password (not your regular Gmail password).',
             );
           }
-          throw err;
+          const isRetryableTransportError =
+            /ETIMEDOUT|ECONNREFUSED|ECONNRESET|ENETUNREACH|EHOSTUNREACH|ESOCKET|EAI_AGAIN|Greeting never received|Connection timeout|wrong version number/i.test(
+              rawMsg,
+            );
+          if (!isRetryableTransportError) {
+            break;
+          }
         }
+      }
+
+      // If SMTP fails on every port and Resend is configured, fall back seamlessly to Resend HTTPS API
+      if (!resendApiKey) {
+        const rawErrMsg =
+          lastSmtpErr instanceof Error ? lastSmtpErr.message : String(lastSmtpErr ?? 'Unknown SMTP error');
+        if (/ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|ECONNREFUSED|Greeting never received|Connection timeout/i.test(rawErrMsg)) {
+          throw new Error(
+            `SMTP connection failed (${smtp.host} ports ${portAttempts.map((p) => p.port).join('/')}: ${rawErrMsg}). Ensure your host allows outbound SMTP ports 465/587 or set RESEND_API_KEY.`,
+          );
+        }
+        throw lastSmtpErr instanceof Error ? lastSmtpErr : new Error(rawErrMsg);
       }
     }
 
@@ -432,10 +506,12 @@ export function createEnvEmailSender(
   };
 }
 
+export type MaybePromise<T> = T | Promise<T>;
+
 export interface AuthStore {
-  getUserByEmail(email: string): StoredUser | undefined;
-  getUserById(id: number): StoredUser | undefined;
-  createUser(input: Omit<StoredUser, 'id'>): StoredUser;
+  getUserByEmail(email: string): MaybePromise<StoredUser | undefined>;
+  getUserById(id: number): MaybePromise<StoredUser | undefined>;
+  createUser(input: Omit<StoredUser, 'id'>): MaybePromise<StoredUser>;
   updateUser(
     id: number,
     patch: Partial<
@@ -444,13 +520,13 @@ export interface AuthStore {
         'name' | 'institution' | 'role' | 'password_salt' | 'password_hash' | 'created_at'
       >
     >,
-  ): StoredUser | undefined;
-  deleteUser(id: number): void;
-  markEmailVerified(email: string): StoredUser | undefined;
-  getOtp(email: string): OtpRecord | undefined;
-  saveOtp(record: OtpRecord): void;
-  incrementOtpAttempts(email: string): void;
-  deleteOtp(email: string): void;
+  ): MaybePromise<StoredUser | undefined>;
+  deleteUser(id: number): MaybePromise<void>;
+  markEmailVerified(email: string): MaybePromise<StoredUser | undefined>;
+  getOtp(email: string): MaybePromise<OtpRecord | undefined>;
+  saveOtp(record: OtpRecord): MaybePromise<void>;
+  incrementOtpAttempts(email: string): MaybePromise<void>;
+  deleteOtp(email: string): MaybePromise<void>;
 }
 
 export interface AuthServiceOptions {
@@ -493,7 +569,7 @@ export function createAuthService(options: AuthServiceOptions) {
   ): Promise<EmailDeliveryResult> {
     const cleanEmail = normalizeEmail(email);
     const currentSec = now();
-    const existing = store.getOtp(cleanEmail);
+    const existing = await store.getOtp(cleanEmail);
 
     if (
       !bypassCooldown &&
@@ -515,7 +591,7 @@ export function createAuthService(options: AuthServiceOptions) {
       throw createAuthError(503, `Could not send the verification email: ${msg}`);
     }
 
-    store.saveOtp({
+    await store.saveOtp({
       email: cleanEmail,
       otp_hash: otpDigest(secret, cleanEmail, code),
       purpose,
@@ -527,11 +603,9 @@ export function createAuthService(options: AuthServiceOptions) {
     return delivery;
   }
 
-  function isCloudDeliveryRestrictionError(error: unknown): boolean {
+  function isResendSandboxRestrictionError(error: unknown): boolean {
     const msg = error instanceof Error ? error.message : String(error);
-    return /Resend free testing sender|testing emails|verify a domain|ETIMEDOUT|Connection timeout|Greeting never received|ENETUNREACH|EHOSTUNREACH/i.test(
-      msg,
-    );
+    return /Resend free testing sender|testing emails|verify a domain/i.test(msg);
   }
 
   async function register(input: {
@@ -557,7 +631,7 @@ export function createAuthService(options: AuthServiceOptions) {
       throw createAuthError(400, 'Password must be at least 8 characters.');
     }
 
-    const existing = store.getUserByEmail(email);
+    const existing = await store.getUserByEmail(email);
     if (existing && existing.email_verified) {
       throw createAuthError(409, 'An account with this email already exists.');
     }
@@ -568,15 +642,15 @@ export function createAuthService(options: AuthServiceOptions) {
 
     const createdNew = !existing;
     const user = existing
-      ? (store.updateUser(existing.id, {
+      ? ((await store.updateUser(existing.id, {
           name,
           institution,
           role: role || 'Student',
           password_salt: saltHex,
           password_hash: passwordHash,
           created_at: timestamp,
-        }) ?? existing)
-      : store.createUser({
+        })) ?? existing)
+      : await store.createUser({
           name,
           email,
           institution,
@@ -598,9 +672,9 @@ export function createAuthService(options: AuthServiceOptions) {
         ...(delivery.previewCode ? { preview_otp: delivery.previewCode } : {}),
       };
     } catch (error) {
-      if (isCloudDeliveryRestrictionError(error)) {
-        const verifiedUser = store.markEmailVerified(email) ?? user;
-        store.deleteOtp(email);
+      if (isResendSandboxRestrictionError(error)) {
+        const verifiedUser = (await store.markEmailVerified(email)) ?? user;
+        await store.deleteOtp(email);
         return {
           access_token: createAccessToken(secret, verifiedUser.id, now()),
           token_type: 'bearer',
@@ -608,9 +682,9 @@ export function createAuthService(options: AuthServiceOptions) {
         };
       }
       if (createdNew) {
-        store.deleteUser(user.id);
+        await store.deleteUser(user.id);
       }
-      store.deleteOtp(email);
+      await store.deleteOtp(email);
       throw error;
     }
   }
@@ -621,7 +695,7 @@ export function createAuthService(options: AuthServiceOptions) {
   }): Promise<AuthSuccessResult | VerificationRequiredResult> {
     const email = normalizeEmail(input.email ?? '');
     const password = input.password ?? '';
-    const user = store.getUserByEmail(email);
+    const user = await store.getUserByEmail(email);
 
     if (!user) {
       throw createAuthError(
@@ -634,30 +708,26 @@ export function createAuthService(options: AuthServiceOptions) {
       throw createAuthError(401, 'Incorrect password. Please double-check your password and try again.');
     }
 
-    // Verified accounts sign in directly with email + password from any device/session
-    // without blocking on outbound email OTP delivery.
-    if (user.email_verified) {
-      return {
-        access_token: createAccessToken(secret, user.id, now()),
-        token_type: 'bearer',
-        user: toPublicUser(user),
-      };
-    }
-
+    const purpose: OtpPurpose = user.email_verified ? 'login' : 'register';
     try {
-      const delivery = await issueOtp(email, 'register', user.name, true);
+      const delivery = await issueOtp(email, purpose, user.name, true);
       return {
         verification_required: true,
         email,
-        purpose: 'register',
-        message: 'Verify your email with the 6-digit OTP sent to your inbox before signing in.',
+        purpose,
+        message:
+          purpose === 'login'
+            ? 'A 6-digit login OTP has been sent to your email address.'
+            : 'Verify your email with the 6-digit OTP sent to your inbox before signing in.',
         delivery_mode: delivery.mode,
         ...(delivery.previewCode ? { preview_otp: delivery.previewCode } : {}),
       };
     } catch (error) {
-      if (isCloudDeliveryRestrictionError(error)) {
-        const verifiedUser = store.markEmailVerified(email) ?? user;
-        store.deleteOtp(email);
+      if (isResendSandboxRestrictionError(error)) {
+        const verifiedUser = user.email_verified
+          ? user
+          : ((await store.markEmailVerified(email)) ?? user);
+        await store.deleteOtp(email);
         return {
           access_token: createAccessToken(secret, verifiedUser.id, now()),
           token_type: 'bearer',
@@ -676,38 +746,38 @@ export function createAuthService(options: AuthServiceOptions) {
       throw createAuthError(400, 'Enter a valid 6-digit verification code.');
     }
 
-    const user = store.getUserByEmail(email);
+    const user = await store.getUserByEmail(email);
     if (!user) {
       throw createAuthError(404, 'Account not found.');
     }
 
-    const record = store.getOtp(email);
+    const record = await store.getOtp(email);
     if (!record) {
       throw createAuthError(400, 'No active verification code. Request a new one.');
     }
 
     const currentSec = now();
     if (currentSec > record.expires_at) {
-      store.deleteOtp(email);
+      await store.deleteOtp(email);
       throw createAuthError(400, 'Verification code expired. Request a new one.');
     }
 
     if (record.attempts >= OTP_MAX_ATTEMPTS) {
-      store.deleteOtp(email);
+      await store.deleteOtp(email);
       throw createAuthError(429, 'Too many incorrect attempts. Request a new code.');
     }
 
     const expectedBuf = Buffer.from(record.otp_hash, 'hex');
     const actualBuf = Buffer.from(otpDigest(secret, email, code), 'hex');
     if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
-      store.incrementOtpAttempts(email);
+      await store.incrementOtpAttempts(email);
       throw createAuthError(400, 'Incorrect verification code.');
     }
 
     const verifiedUser = user.email_verified
       ? user
-      : (store.markEmailVerified(email) ?? user);
-    store.deleteOtp(email);
+      : ((await store.markEmailVerified(email)) ?? user);
+    await store.deleteOtp(email);
 
     return {
       access_token: createAccessToken(secret, verifiedUser.id, currentSec),
@@ -718,13 +788,13 @@ export function createAuthService(options: AuthServiceOptions) {
 
   async function resendVerification(input: { email: string }): Promise<VerificationRequiredResult> {
     const email = normalizeEmail(input.email ?? '');
-    const user = store.getUserByEmail(email);
+    const user = await store.getUserByEmail(email);
 
     if (!user) {
       throw createAuthError(404, 'Account not found.');
     }
 
-    const existing = store.getOtp(email);
+    const existing = await store.getOtp(email);
     const purpose: OtpPurpose = existing?.purpose ?? (user.email_verified ? 'login' : 'register');
     const delivery = await issueOtp(email, purpose, user.name, false);
 
@@ -738,11 +808,11 @@ export function createAuthService(options: AuthServiceOptions) {
     };
   }
 
-  function updateProfile(
+  async function updateProfile(
     userId: number,
     input: { name?: string; institution?: string; role?: string },
-  ): PublicUser {
-    const existing = store.getUserById(userId);
+  ): Promise<PublicUser> {
+    const existing = await store.getUserById(userId);
     if (!existing) {
       throw createAuthError(404, 'Account not found.');
     }
@@ -762,16 +832,16 @@ export function createAuthService(options: AuthServiceOptions) {
         : existing.role;
 
     const updated =
-      store.updateUser(userId, {
+      (await store.updateUser(userId, {
         name: nextName,
         institution: nextInstitution,
         role: nextRole,
-      }) ?? existing;
+      })) ?? existing;
 
     return toPublicUser(updated);
   }
 
-  function authenticateBearer(authHeader: string | undefined): StoredUser {
+  async function authenticateBearer(authHeader: string | undefined): Promise<StoredUser> {
     if (!authHeader || !authHeader.toLowerCase().startsWith('bearer ')) {
       throw createAuthError(401, 'Authentication required.');
     }
@@ -780,7 +850,7 @@ export function createAuthService(options: AuthServiceOptions) {
     if (userId === null) {
       throw createAuthError(401, 'Invalid or expired authentication token.');
     }
-    const user = store.getUserById(userId);
+    const user = await store.getUserById(userId);
     if (!user) {
       throw createAuthError(401, 'Account no longer exists.');
     }

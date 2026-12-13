@@ -9,56 +9,98 @@ import type {
   ProgressOverview,
   Recommendation,
 } from '@/types';
-import { apiRequest } from './api';
+import {
+  fetchUserAnalyses,
+  fetchUserAttempts,
+  fetchUserPilots,
+  upsertPilotInFirestore,
+} from './firestoreData';
+import {
+  computeActivityTimeline,
+  computeCategoryStats,
+  computeDistribution,
+  computeHistory,
+  computeMisconceptionProfile,
+  computeOverview,
+  computePilotResults,
+  computeRecentActivity,
+  computeRecommendation,
+} from './progressAnalytics';
+import { emitProgressUpdated } from './progressEvents';
 
-export function getOverview(): Promise<ProgressOverview> {
-  return apiRequest<ProgressOverview>('/api/progress/overview');
+export async function getOverview(): Promise<ProgressOverview> {
+  const [analyses, attempts] = await Promise.all([
+    fetchUserAnalyses(),
+    fetchUserAttempts(),
+  ]);
+  return computeOverview(analyses, attempts);
 }
 
-export function getCategoryStats(): Promise<CategoryStat[]> {
-  return apiRequest<CategoryStat[]>('/api/progress/categories');
+export async function getCategoryStats(): Promise<CategoryStat[]> {
+  const attempts = await fetchUserAttempts();
+  return computeCategoryStats(attempts);
 }
 
-export function getActivityTimeline(days = 14): Promise<ActivityPoint[]> {
-  return apiRequest<ActivityPoint[]>(`/api/progress/activity?days=${days}`);
+export async function getActivityTimeline(days = 14): Promise<ActivityPoint[]> {
+  const [analyses, attempts] = await Promise.all([
+    fetchUserAnalyses(),
+    fetchUserAttempts(),
+  ]);
+  return computeActivityTimeline(analyses, attempts, days);
 }
 
-export function getRecentActivity(): Promise<ActivityEvent[]> {
-  return apiRequest<ActivityEvent[]>('/api/progress/recent');
+export async function getRecentActivity(): Promise<ActivityEvent[]> {
+  const [analyses, attempts] = await Promise.all([
+    fetchUserAnalyses(),
+    fetchUserAttempts(),
+  ]);
+  return computeRecentActivity(analyses, attempts);
 }
 
-export function getHistory(): Promise<HistoryEntry[]> {
-  return apiRequest<HistoryEntry[]>('/api/progress/history');
+export async function getHistory(): Promise<HistoryEntry[]> {
+  const attempts = await fetchUserAttempts();
+  return computeHistory(attempts);
 }
 
-export function getRecommendation(): Promise<Recommendation> {
-  return apiRequest<Recommendation>('/api/progress/recommendation');
+export async function getRecommendation(): Promise<Recommendation> {
+  const [analyses, attempts] = await Promise.all([
+    fetchUserAnalyses(),
+    fetchUserAttempts(),
+  ]);
+  return computeRecommendation(analyses, attempts);
 }
 
-export function getDistribution(): Promise<DistributionItem[]> {
-  return apiRequest<DistributionItem[]>('/api/progress/distribution');
+export async function getDistribution(): Promise<DistributionItem[]> {
+  const [analyses, attempts] = await Promise.all([
+    fetchUserAnalyses(),
+    fetchUserAttempts(),
+  ]);
+  return computeDistribution(analyses, attempts);
 }
 
-export function getMisconceptionProfile(): Promise<MisconceptionProfile> {
-  return apiRequest<MisconceptionProfile>('/api/progress/profile');
+export async function getMisconceptionProfile(): Promise<MisconceptionProfile> {
+  const [analyses, attempts] = await Promise.all([
+    fetchUserAnalyses(),
+    fetchUserAttempts(),
+  ]);
+  return computeMisconceptionProfile(analyses, attempts);
 }
 
-export function getPilotResults(
+export async function getPilotResults(
   studyName?: string,
 ): Promise<{ results: PilotEvaluationResult[] }> {
-  const query = studyName ? `?study_name=${encodeURIComponent(studyName)}` : '';
-  return apiRequest<{ results: PilotEvaluationResult[] }>(`/api/progress/pilot${query}`);
+  const pilots = await fetchUserPilots();
+  return computePilotResults(pilots, studyName);
 }
 
-export function recordPilotEvaluation(payload: {
+export async function recordPilotEvaluation(payload: {
   study_name: string;
   category: string;
   phase: 'before' | 'after';
   total_questions: number;
   errors: number;
 }): Promise<{ saved: boolean }> {
-  return apiRequest<{ saved: boolean }>('/api/progress/pilot', {
-    method: 'POST',
-    body: payload,
-  });
+  const res = await upsertPilotInFirestore(payload);
+  emitProgressUpdated();
+  return res;
 }

@@ -5,6 +5,7 @@ import {
   evaluatePracticeAnswer,
   parseGccDiagnostics,
   QUESTION_BANK,
+  selectAdaptiveQuestion,
   TAXONOMY,
 } from './debugmindData.ts';
 import { buildDeterministicCodingoAnswer, type CodingoContextData } from './codingoEngine.ts';
@@ -19,17 +20,79 @@ test('TAXONOMY covers all 18 categories M1-M18 with teaching goals and examples'
   }
 });
 
-test('QUESTION_BANK provides at least 2 distinct questions for every category (M1-M18) and difficulty', () => {
+test('QUESTION_BANK provides >= 10,000 unique questions (>= 200 per category M1-M18 & difficulty)', () => {
+  assert.ok(QUESTION_BANK.length >= 10_000, `Expected >= 10,000 questions, got ${QUESTION_BANK.length}`);
+  const idSet = new Set<string>();
+  const promptSet = new Set<string>();
+  for (const item of QUESTION_BANK) {
+    assert.ok(!idSet.has(item.id), `Duplicate question ID: ${item.id}`);
+    idSet.add(item.id);
+    const promptKey = `${item.target_category}|${item.difficulty}|${item.question}\n${item.cpp_code}`;
+    assert.ok(!promptSet.has(promptKey), `Duplicate prompt found for ${item.id}`);
+    promptSet.add(promptKey);
+  }
+
   const difficulties: Array<'Easy' | 'Medium' | 'Hard'> = ['Easy', 'Medium', 'Hard'];
   for (const cat of TAXONOMY) {
     for (const diff of difficulties) {
       const items = QUESTION_BANK.filter(
         (q) => q.target_category === cat.id && q.difficulty === diff,
       );
-      assert.ok(items.length >= 2, `Expected >=2 questions for ${cat.id} ${diff}, got ${items.length}`);
-      assert.notEqual(items[0].id, items[1].id);
-      assert.notEqual(items[0].question, items[1].question);
+      assert.ok(items.length >= 200, `Expected >=200 questions for ${cat.id} ${diff}, got ${items.length}`);
     }
+  }
+});
+
+test('every question in QUESTION_BANK validates its own expected_answer and accepted_answers', () => {
+  for (const item of QUESTION_BANK) {
+    assert.equal(
+      evaluatePracticeAnswer(item, item.expected_answer),
+      true,
+      `Expected ${item.id} expected_answer "${item.expected_answer}" to pass evaluatePracticeAnswer`,
+    );
+    for (const acc of item.accepted_answers) {
+      assert.equal(
+        evaluatePracticeAnswer(item, acc),
+        true,
+        `Expected ${item.id} accepted answer "${acc}" to pass evaluatePracticeAnswer`,
+      );
+    }
+  }
+});
+
+test('selectAdaptiveQuestion avoids repeats and prioritizes lower-accuracy categories', () => {
+  const seen = new Set<string>();
+  const recentCategories: string[] = [];
+  for (let i = 0; i < 60; i += 1) {
+    const q = selectAdaptiveQuestion({
+      difficulty: 'Hard',
+      category: null,
+      recentItemIds: seen,
+      recentCategories,
+      categoryStats: [
+        { category: 'M14', attempted: 10, solved: 1 },
+        { category: 'M1', attempted: 10, solved: 10 },
+      ],
+    });
+    assert.ok(q);
+    assert.equal(q.difficulty, 'Hard');
+    assert.ok(!seen.has(q.id), `Repeated question ID ${q.id} during 60 draws`);
+    seen.add(q.id);
+    recentCategories.push(q.target_category);
+  }
+
+  const m17Seen = new Set<string>();
+  for (let i = 0; i < 150; i += 1) {
+    const q = selectAdaptiveQuestion({
+      difficulty: 'Medium',
+      category: 'M17',
+      recentItemIds: m17Seen,
+    });
+    assert.ok(q);
+    assert.equal(q.target_category, 'M17');
+    assert.equal(q.difficulty, 'Medium');
+    assert.ok(!m17Seen.has(q.id), `Repeated M17 Medium question ${q.id}`);
+    m17Seen.add(q.id);
   }
 });
 
@@ -61,6 +124,10 @@ test('evaluatePracticeAnswer validates exact, code-operator, and symbolic answer
   const m18Term = QUESTION_BANK.find((q) => q.id === 'm18-h-1')!;
   assert.equal(evaluatePracticeAnswer(m18Term, "'\\0'"), true);
   assert.equal(evaluatePracticeAnswer(m18Term, 'null terminator'), true);
+
+  const zeroQ = QUESTION_BANK.find((q) => q.id === 'gen-m9-m-4-0')!;
+  assert.equal(evaluatePracticeAnswer(zeroQ, 'zero'), true);
+  assert.equal(evaluatePracticeAnswer(zeroQ, 'nonzero'), false);
 });
 
 test('parseGccDiagnostics parses GCC syntax errors and misconception warnings cleanly', () => {

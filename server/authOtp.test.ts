@@ -104,7 +104,7 @@ test('register sends a 6-digit OTP email and verifies account creation', async (
   assert.equal(auth.token_type, 'bearer');
   assert.equal(auth.user.email, 'aarav@example.com');
 
-  const authenticated = service.authenticateBearer(`Bearer ${auth.access_token}`);
+  const authenticated = await service.authenticateBearer(`Bearer ${auth.access_token}`);
   assert.equal(authenticated.email, 'aarav@example.com');
   assert.equal(authenticated.email_verified, true);
 });
@@ -169,7 +169,7 @@ test('updateProfile persists validated user details without altering email', asy
   });
   const auth = await service.verifyEmail({ email: 'profile@example.com', code: '333444' });
 
-  const updated = service.updateProfile(auth.user.id, {
+  const updated = await service.updateProfile(auth.user.id, {
     name: 'New Name',
     institution: 'MIT',
     role: 'TA',
@@ -179,15 +179,15 @@ test('updateProfile persists validated user details without altering email', asy
   assert.equal(updated.role, 'TA');
   assert.equal(updated.email, 'profile@example.com');
 
-  assert.throws(
+  await assert.rejects(
     () => service.updateProfile(auth.user.id, { name: 'A' }),
     (err: { status?: number }) => err.status === 400,
   );
 });
 
-test('login on an already verified user signs in directly with email and password without requiring a new OTP', async () => {
+test('login on an already verified user sends a 6-digit login OTP via email and completes authentication upon OTP verification', async () => {
   const sent: EmailMessage[] = [];
-  const codes = ['111222'];
+  const codes = ['111222', '333444'];
   let clock = 1_700_000_000;
 
   const service = createAuthService({
@@ -214,18 +214,26 @@ test('login on an already verified user signs in directly with email and passwor
     password: 'Password1234',
   });
 
-  assert.equal('verification_required' in loginRes, false);
-  if ('access_token' in loginRes) {
-    assert.equal(loginRes.token_type, 'bearer');
-    assert.equal(loginRes.user.email, 'priya@example.com');
-    assert.ok(loginRes.access_token.includes('.'));
-    const authed = service.authenticateBearer(`Bearer ${loginRes.access_token}`);
-    assert.equal(authed.email, 'priya@example.com');
+  assert.equal('verification_required' in loginRes, true);
+  if ('verification_required' in loginRes) {
+    assert.equal(loginRes.verification_required, true);
+    assert.equal(loginRes.purpose, 'login');
+    assert.equal(loginRes.delivery_mode, 'smtp');
+    assert.equal(loginRes.preview_otp, undefined);
   } else {
-    assert.fail('Expected direct access_token for verified user login');
+    assert.fail('Expected login to dispatch a 6-digit login OTP');
   }
-  // Only the registration OTP email was sent; sign-in did not block on email OTP
-  assert.equal(sent.length, 1);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].purpose, 'login');
+  assert.equal(sent[1].code, '333444');
+  assert.match(sent[1].subject, /DebugMind Login OTP: 333444/);
+
+  const verifiedLogin = await service.verifyEmail({ email: 'priya@example.com', code: '333444' });
+  assert.equal(verifiedLogin.token_type, 'bearer');
+  assert.equal(verifiedLogin.user.email, 'priya@example.com');
+  assert.ok(verifiedLogin.access_token.includes('.'));
+  const authed = await service.authenticateBearer(`Bearer ${verifiedLogin.access_token}`);
+  assert.equal(authed.email, 'priya@example.com');
 });
 
 test('OTP enforces expiry, max attempts, and resend cooldown', async () => {
@@ -302,10 +310,11 @@ test('rolls back user creation if OTP email sending fails', async () => {
   assert.equal(store.getUserByEmail('fail@example.com'), undefined);
 });
 
-test('normalizes SMTP host URLs, surrounding quotes, and Gmail app password spaces', () => {
+test('normalizes SMTP host URLs, surrounding quotes, env aliases, Display Name <email>, and Gmail app password spaces', () => {
   assert.equal(normalizeSmtpHost('https://gmail.com/'), 'smtp.gmail.com');
   assert.equal(normalizeSmtpHost('gmail.com'), 'smtp.gmail.com');
   assert.equal(normalizeSmtpHost('smtp.sendgrid.net'), 'smtp.sendgrid.net');
+  assert.equal(normalizeSmtpHost('', 'user@outlook.com'), 'smtp-mail.outlook.com');
 
   const cfg = normalizeSmtpConfig({
     SMTP_EMAIL: '"sender@gmail.com"',
@@ -318,6 +327,18 @@ test('normalizes SMTP host URLs, surrounding quotes, and Gmail app password spac
   assert.equal(cfg.host, 'smtp.gmail.com');
   assert.equal(cfg.password, 'abcdefghijklmnop');
   assert.equal(cfg.port, 465);
+  assert.equal(cfg.secure, true);
+
+  const aliasCfg = normalizeSmtpConfig({
+    SMTP_USER: '"DebugMind Tutor <tutor@gmail.com>"',
+    SMTP_PASS: 'qwer tyui opas dfgh',
+    SMTP_PORT: '587',
+  });
+  assert.equal(aliasCfg.email, 'tutor@gmail.com');
+  assert.equal(aliasCfg.fromName, 'DebugMind Tutor');
+  assert.equal(aliasCfg.password, 'qwertyuiopasdfgh');
+  assert.equal(aliasCfg.port, 587);
+  assert.equal(aliasCfg.secure, false);
 });
 
 test('createEnvEmailSender uses Resend HTTP API as fallback when SMTP is not configured and sanitizes @gmail.com RESEND_FROM', async () => {
@@ -471,7 +492,7 @@ test('register completes authentication directly when Resend free testing sender
   if ('access_token' in reg) {
     assert.equal(reg.token_type, 'bearer');
     assert.equal(reg.user.email, 'parknovaserver@gmail.com');
-    assert.equal(service.authenticateBearer(`Bearer ${reg.access_token}`).email_verified, true);
+    assert.equal((await service.authenticateBearer(`Bearer ${reg.access_token}`)).email_verified, true);
   } else {
     assert.fail('Expected direct access_token when Resend testing mode restricts recipient');
   }
@@ -522,8 +543,36 @@ test('verifyPassword supports legacy 310k PBKDF2 hashes and login distinguishes 
       err.status === 401 && /Incorrect password/i.test(err.message ?? ''),
   );
 
-  // Existing legacy-hashed user logs in directly with correct password
+  // Existing legacy-hashed user triggers login OTP flow on correct password
   const ok = await service.login({ email: 'legacy@example.com', password: 'MyLegacyPass1!' });
-  assert.equal('access_token' in ok, true);
+  assert.equal('verification_required' in ok && ok.purpose === 'login', true);
+});
+
+test('configured SMTP network failure surfaces explicit 503 error instead of silently skipping OTP', async () => {
+  const store = createMemoryStore();
+  const smtpTimeoutSender = createEnvEmailSender({
+    SMTP_EMAIL: 'owner@gmail.com',
+    SMTP_APP_PASSWORD: 'abcdefghijklmnop',
+    SMTP_HOST: '127.0.0.1',
+    SMTP_PORT: '1',
+  });
+
+  const service = createAuthService({
+    store,
+    secret: crypto.randomBytes(32),
+    sendEmail: smtpTimeoutSender,
+  });
+
+  await assert.rejects(
+    () =>
+      service.register({
+        name: 'Sagar',
+        email: 'sagar@example.com',
+        password: 'Password1234',
+      }),
+    (err: { status?: number; message?: string }) =>
+      err.status === 503 && /SMTP connection failed|ECONNREFUSED|ETIMEDOUT/i.test(err.message ?? ''),
+  );
+  assert.equal(store.getUserByEmail('sagar@example.com'), undefined);
 });
 

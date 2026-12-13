@@ -1,5 +1,6 @@
 import type { AnalysisResult, PipelineStage } from '@/types';
 import { apiRequest } from './api';
+import { recordAnalysisToFirestore } from './firestoreData';
 import { emitProgressUpdated } from './progressEvents';
 
 export function createStages(): PipelineStage[] {
@@ -45,6 +46,7 @@ export async function analyzeCode(
       method: 'POST',
       body: { code, tools: ['compiler', 'static_analysis', 'ubsan', 'asan'] },
     });
+    await recordAnalysisToFirestore(result);
     push('classifier', 'done');
     emitProgressUpdated();
     return { ...result, simulated: false };

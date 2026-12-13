@@ -43,8 +43,8 @@ export function AppLayout() {
 
   const pageTitle = PAGE_TITLES[location.pathname] ?? 'DebugMind';
 
-  const handleLogout = () => {
-    logout();
+  const handleLogout = async () => {
+    await logout();
     navigate('/login', { replace: true });
   };
 

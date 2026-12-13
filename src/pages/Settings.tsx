@@ -67,7 +67,7 @@ export function Settings() {
                     id="set-email"
                     type="email"
                     readOnly
-                    title="Verified account email used for login OTP delivery"
+                    title="Verified account email"
                     className="input-field cursor-not-allowed pl-9 opacity-75"
                     value={profileDraft.email}
                   />
@@ -107,7 +107,7 @@ export function Settings() {
               {saving ? 'Saving...' : 'Save profile'}
             </button>
             <p className="text-xs text-slate-500">
-              Profile updates are saved to your account. Your verified email is used for login OTP security.
+              Profile updates are saved permanently to your account.
             </p>
           </form>
         </DashboardCard>

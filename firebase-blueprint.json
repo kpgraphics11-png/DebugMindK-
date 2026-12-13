@@ -1,0 +1,254 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private learner account profile bound to a Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID owning this profile.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Learner display name.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified account email address.",
+          "minLength": 3,
+          "maxLength": 254,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+        },
+        "institution": {
+          "type": "string",
+          "description": "School, university, or organization name.",
+          "minLength": 0,
+          "maxLength": 150
+        },
+        "programmeRole": {
+          "type": "string",
+          "description": "Academic programme or learner role label.",
+          "minLength": 0,
+          "maxLength": 150
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (Firestore Timestamp)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-update timestamp (Firestore Timestamp)."
+        }
+      },
+      "required": [
+        "uid",
+        "name",
+        "email",
+        "institution",
+        "programmeRole",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CodeAnalysisRecord": {
+      "title": "CodeAnalysisRecord",
+      "description": "Recorded C++ static/diagnostic code analysis summary owned by a learner.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the record owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "predictedCategory": {
+          "type": "string",
+          "description": "Predicted misconception taxonomy ID (M1-M18) or empty string when clean.",
+          "minLength": 0,
+          "maxLength": 16,
+          "pattern": "^(|M[1-9]|M1[0-8])$"
+        },
+        "categoryName": {
+          "type": "string",
+          "description": "Human-readable name of the predicted category.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "confidence": {
+          "type": "string",
+          "description": "Classifier confidence tier.",
+          "enum": ["high", "medium", "low", "insufficient"],
+          "minLength": 3,
+          "maxLength": 16
+        },
+        "issueCount": {
+          "type": "integer",
+          "description": "Count of detected issues (0 to 1000)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server submission timestamp (Firestore Timestamp)."
+        }
+      },
+      "required": [
+        "ownerUid",
+        "predictedCategory",
+        "categoryName",
+        "confidence",
+        "issueCount",
+        "createdAt"
+      ]
+    },
+    "PracticeAttemptRecord": {
+      "title": "PracticeAttemptRecord",
+      "description": "Recorded Practice Arena submission result owned by a learner.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the record owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "questionId": {
+          "type": "string",
+          "description": "Generated question identifier.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetCategory": {
+          "type": "string",
+          "description": "Targeted misconception category (M1-M18).",
+          "minLength": 2,
+          "maxLength": 16,
+          "pattern": "^(M[1-9]|M1[0-8])$"
+        },
+        "difficulty": {
+          "type": "string",
+          "description": "Question difficulty tier.",
+          "enum": ["Easy", "Medium", "Hard"],
+          "minLength": 4,
+          "maxLength": 16
+        },
+        "correct": {
+          "type": "boolean",
+          "description": "Whether the learner answered correctly."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server submission timestamp (Firestore Timestamp)."
+        }
+      },
+      "required": [
+        "ownerUid",
+        "questionId",
+        "targetCategory",
+        "difficulty",
+        "correct",
+        "createdAt"
+      ]
+    },
+    "PilotStudyRecord": {
+      "title": "PilotStudyRecord",
+      "description": "Aggregate before/after classroom pilot measurement owned by a user.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the record owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studyName": {
+          "type": "string",
+          "description": "Pilot study identifier label.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "category": {
+          "type": "string",
+          "description": "Target misconception category (M1-M18).",
+          "minLength": 2,
+          "maxLength": 16,
+          "pattern": "^(M[1-9]|M1[0-8])$"
+        },
+        "phase": {
+          "type": "string",
+          "description": "Measurement phase.",
+          "enum": ["before", "after"],
+          "minLength": 5,
+          "maxLength": 16
+        },
+        "totalQuestions": {
+          "type": "integer",
+          "description": "Total questions evaluated (1 to 100000)."
+        },
+        "errors": {
+          "type": "integer",
+          "description": "Observed error count (0 to totalQuestions)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (Firestore Timestamp)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp (Firestore Timestamp)."
+        }
+      },
+      "required": [
+        "ownerUid",
+        "studyName",
+        "category",
+        "phase",
+        "totalQuestions",
+        "errors",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "User profile document keyed by Firebase Auth UID (strictly private to owner)."
+    },
+    "/users/{userId}/analyses/{analysisId}": {
+      "schema": {
+        "$ref": "#/entities/CodeAnalysisRecord"
+      },
+      "description": "Learner code analysis submission records scoped under the owning user."
+    },
+    "/users/{userId}/attempts/{attemptId}": {
+      "schema": {
+        "$ref": "#/entities/PracticeAttemptRecord"
+      },
+      "description": "Learner Practice Arena attempt records scoped under the owning user."
+    },
+    "/users/{userId}/pilots/{pilotId}": {
+      "schema": {
+        "$ref": "#/entities/PilotStudyRecord"
+      },
+      "description": "Learner pilot evaluation measurements scoped under the owning user."
+    }
+  }
+}

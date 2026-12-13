@@ -16,6 +16,7 @@ import {
   type EvidenceInterpretation,
   type StructuredExplanation,
 } from './diagnosticPipeline.ts';
+import { generateExtendedQuestionBank } from './questionBankEngine.ts';
 
 export interface TaxonomyCategory {
   id: string;
@@ -1411,7 +1412,97 @@ export const QUESTION_BANK: QuestionBankItem[] = [
     explanation: 'strlen scans until \\0 on every iteration, turning an O(n) loop into O(n^2); cache the length or use std::string::size().',
     learning_objective: 'Understand O(n) cost of C-string strlen versus O(1) std::string::size().',
   },
+  ...generateExtendedQuestionBank(),
 ];
+
+export const QUESTION_BANK_MAP = new Map<string, QuestionBankItem>(
+  QUESTION_BANK.map((item) => [item.id, item]),
+);
+
+const QUESTIONS_BY_BUCKET = new Map<string, QuestionBankItem[]>();
+for (const item of QUESTION_BANK) {
+  const diffKey = `${item.difficulty}::*`;
+  const catKey = `${item.difficulty}::${item.target_category}`;
+  const diffList = QUESTIONS_BY_BUCKET.get(diffKey) ?? [];
+  diffList.push(item);
+  QUESTIONS_BY_BUCKET.set(diffKey, diffList);
+
+  const catList = QUESTIONS_BY_BUCKET.get(catKey) ?? [];
+  catList.push(item);
+  QUESTIONS_BY_BUCKET.set(catKey, catList);
+}
+
+export interface AdaptiveSelectionOptions {
+  difficulty: 'Easy' | 'Medium' | 'Hard';
+  category: string | null;
+  recentItemIds?: Iterable<string>;
+  lastItemId?: string | null;
+  recentCategories?: string[];
+  categoryStats?: Array<{ category: string; attempted: number; solved: number }>;
+}
+
+export function selectAdaptiveQuestion(options: AdaptiveSelectionOptions): QuestionBankItem | null {
+  const { difficulty, category, recentItemIds, lastItemId, recentCategories = [], categoryStats = [] } = options;
+  const recentSet = new Set<string>(recentItemIds ?? []);
+  if (lastItemId) recentSet.add(lastItemId);
+
+  if (category !== null) {
+    const bucket = QUESTIONS_BY_BUCKET.get(`${difficulty}::${category}`) ?? [];
+    if (bucket.length === 0) return null;
+    const fresh = bucket.filter((item) => !recentSet.has(item.id));
+    const fallback =
+      bucket.length > 1 && lastItemId ? bucket.filter((item) => item.id !== lastItemId) : bucket;
+    const pool = fresh.length > 0 ? fresh : fallback.length > 0 ? fallback : bucket;
+    return pool[crypto.randomInt(0, pool.length)];
+  }
+
+  const statMap = new Map<string, { attempted: number; solved: number }>();
+  for (const s of categoryStats) {
+    statMap.set(s.category, { attempted: s.attempted, solved: s.solved });
+  }
+
+  const avoidCategories = new Set(recentCategories.slice(-2));
+  const eligibleCategories: Array<{ catId: string; pool: QuestionBankItem[]; weight: number }> = [];
+
+  for (const tax of TAXONOMY) {
+    const bucket = QUESTIONS_BY_BUCKET.get(`${difficulty}::${tax.id}`) ?? [];
+    if (bucket.length === 0) continue;
+    const fresh = bucket.filter((item) => !recentSet.has(item.id));
+    const pool = fresh.length > 0 ? fresh : bucket.filter((item) => item.id !== lastItemId);
+    if (pool.length === 0) continue;
+
+    const stat = statMap.get(tax.id);
+    let weight = 1.5; // Encourage untested categories
+    if (stat && stat.attempted > 0) {
+      const accuracy = stat.solved / stat.attempted;
+      weight = 0.35 + (1 - accuracy) * 2.0;
+    }
+    eligibleCategories.push({ catId: tax.id, pool, weight });
+  }
+
+  if (eligibleCategories.length === 0) {
+    const allBucket = QUESTIONS_BY_BUCKET.get(`${difficulty}::*`) ?? [];
+    if (allBucket.length === 0) return null;
+    return allBucket[crypto.randomInt(0, allBucket.length)];
+  }
+
+  const varied = eligibleCategories.filter((entry) => !avoidCategories.has(entry.catId));
+  const categoryPool = varied.length > 0 ? varied : eligibleCategories;
+
+  const totalWeight = categoryPool.reduce((sum, entry) => sum + Math.max(1, Math.round(entry.weight * 1000)), 0);
+  let roll = crypto.randomInt(0, totalWeight);
+  let chosen = categoryPool[categoryPool.length - 1];
+  for (const entry of categoryPool) {
+    const w = Math.max(1, Math.round(entry.weight * 1000));
+    if (roll < w) {
+      chosen = entry;
+      break;
+    }
+    roll -= w;
+  }
+
+  return chosen.pool[crypto.randomInt(0, chosen.pool.length)];
+}
 
 export function normalizeCodeExpr(value: string): string {
   return value
@@ -1441,6 +1532,9 @@ export function evaluatePracticeAnswer(item: QuestionBankItem, submitted: string
   const candidates = [item.expected_answer, ...item.accepted_answers].filter((c) => c.trim().length > 0);
   const subHasOp = CODE_OP_PATTERN.test(rawSubmitted);
   const codeSub = normalizeCodeExpr(rawSubmitted);
+  const spaceSub = rawSubmitted.replace(/[^a-z0-9]+/g, ' ').trim();
+  const paddedSub = spaceSub ? ` ${spaceSub} ` : '';
+  const proseSub = spaceSub.replace(/\s+/g, '');
 
   for (const candidate of candidates) {
     const candLower = candidate.trim().toLowerCase();
@@ -1458,9 +1552,13 @@ export function evaluatePracticeAnswer(item: QuestionBankItem, submitted: string
         if (safeBefore && safeAfter) return true;
       }
     } else {
-      const proseSub = rawSubmitted.replace(/[^a-z0-9]+/g, '');
-      const proseCand = candLower.replace(/[^a-z0-9]+/g, '');
-      if (proseCand && (proseCand === proseSub || (proseCand.length >= 4 && proseSub.includes(proseCand)))) {
+      const spaceCand = candLower.replace(/[^a-z0-9]+/g, ' ').trim();
+      const proseCand = spaceCand.replace(/\s+/g, '');
+      if (
+        proseCand &&
+        (proseCand === proseSub ||
+          (spaceCand.length >= 4 && paddedSub.includes(` ${spaceCand} `)))
+      ) {
         return true;
       }
     }
