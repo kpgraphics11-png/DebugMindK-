@@ -8,3 +8,4 @@ coverage/
 !.env.example
 .debugmind-state.json
 .debugmind-secret
+.debugmind-data/

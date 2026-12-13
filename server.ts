@@ -706,6 +706,21 @@ async function startServer() {
   // ============================================================
   // VITE MIDDLEWARE (DEV) / STATIC DIST (PROD)
   // ============================================================
+  app.use((req, res, next) => {
+    const cleanPath = decodeURIComponent(req.path || '').toLowerCase();
+    if (
+      cleanPath.includes('.debugmind-data') ||
+      cleanPath.includes('.debugmind-state') ||
+      cleanPath.includes('.debugmind-secret') ||
+      cleanPath === '/.env' ||
+      cleanPath.startsWith('/.env.')
+    ) {
+      res.status(404).end();
+      return;
+    }
+    next();
+  });
+
   const httpServer = http.createServer(app);
   const distDir = path.join(SERVER_ROOT_DIR, 'dist');
   const isProd =

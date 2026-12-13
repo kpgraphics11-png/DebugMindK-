@@ -2,6 +2,9 @@ import { useState, type FormEvent } from 'react';
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { Bug, Loader2, Lock, Mail, User, ShieldCheck, ArrowLeft } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
+import { ApiError } from '@/services/api';
+import { buildRestoredRegistrationInput } from '@/services/authRecovery';
+import { loadOfflineSnapshot } from '@/services/offlineDb';
 
 export function Auth() {
   const {
@@ -47,19 +50,21 @@ export function Auth() {
     setSuccess('');
     setLoading(true);
 
+    const cleanEmail = email.trim();
+
     try {
       const result = isRegister
         ? await register({
             name: name.trim(),
-            email: email.trim(),
+            email: cleanEmail,
             password,
             institution: institution.trim(),
             role: role.trim(),
           })
-        : await login(email.trim(), password);
+        : await login(cleanEmail, password);
 
       if (result.verificationRequired) {
-        setVerificationEmail(result.email || email.trim());
+        setVerificationEmail(result.email || cleanEmail);
         setOtpPurpose(result.purpose || 'register');
         setPreviewOtp(result.previewOtp);
         setOtpCode('');
@@ -73,6 +78,37 @@ export function Auth() {
 
       navigate('/', { replace: true });
     } catch (err) {
+      if (!isRegister && err instanceof ApiError && err.status === 404) {
+        const offline = await loadOfflineSnapshot(cleanEmail);
+        if (offline) {
+          try {
+            const restored = await register(
+              buildRestoredRegistrationInput(cleanEmail, password, offline),
+            );
+            if (restored.verificationRequired) {
+              setVerificationEmail(restored.email || cleanEmail);
+              setOtpPurpose(restored.purpose || 'register');
+              setPreviewOtp(restored.previewOtp);
+              setOtpCode('');
+              setVerificationMode(true);
+              setSuccess(
+                'Your local profile was found on this device. Enter the 6-digit verification OTP sent to your email to finish restoring your account and syncing your progress.',
+              );
+              return;
+            }
+            navigate('/', { replace: true });
+            return;
+          } catch (restoreErr) {
+            setError(
+              getErrorMessage(
+                restoreErr,
+                'Could not restore your account on this server.',
+              ),
+            );
+            return;
+          }
+        }
+      }
       setError(getErrorMessage(err, 'Authentication failed.'));
     } finally {
       setLoading(false);

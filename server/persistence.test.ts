@@ -97,3 +97,19 @@ test('createPersistentAppStore persists verified users, secret, analyses, and at
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
+
+test('createPersistentAppStore defaults to workspaceRoot/.debugmind-data/state.json when DEBUGMIND_DATA_DIR is unset', async () => {
+  const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'debugmind-workspace-'));
+  try {
+    const store = await createPersistentAppStore({
+      env: {},
+      workspaceRoot: workspaceDir,
+    });
+    assert.equal(store.mode, 'file');
+    assert.equal(store.dataFile, path.join(workspaceDir, '.debugmind-data', 'state.json'));
+    await store.close();
+  } finally {
+    fs.rmSync(workspaceDir, { recursive: true, force: true });
+  }
+});
+

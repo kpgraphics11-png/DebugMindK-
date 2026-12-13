@@ -117,7 +117,10 @@ export function buildPoolConfig(connectionString: string): PoolConfig {
   };
 }
 
-export function resolveRuntimeDir(env: NodeJS.ProcessEnv = process.env): string {
+export function resolveRuntimeDir(
+  env: NodeJS.ProcessEnv = process.env,
+  workspaceRoot: string = process.cwd(),
+): string {
   const candidates: string[] = [];
   if (env.DEBUGMIND_DATA_DIR) {
     candidates.push(path.resolve(env.DEBUGMIND_DATA_DIR));
@@ -131,6 +134,7 @@ export function resolveRuntimeDir(env: NodeJS.ProcessEnv = process.env): string 
       // Ignore unavailable mount points
     }
   }
+  candidates.push(path.join(workspaceRoot, '.debugmind-data'));
   candidates.push(path.join(os.homedir(), '.debugmind'));
   candidates.push(path.join(os.tmpdir(), 'debugmind-data'));
 
@@ -329,12 +333,14 @@ export async function createPersistentAppStore(options?: {
 }): Promise<PersistentAppStore> {
   const env = options?.env ?? process.env;
   const workspaceRoot = options?.workspaceRoot ?? process.cwd();
-  const runtimeDir = resolveRuntimeDir(env);
+  const runtimeDir = resolveRuntimeDir(env, workspaceRoot);
   const dataFile = path.join(runtimeDir, 'state.json');
   const secretFile = path.join(runtimeDir, 'secret');
 
   migrateLegacyWorkspaceFile(workspaceRoot, '.debugmind-secret', secretFile);
   migrateLegacyWorkspaceFile(workspaceRoot, '.debugmind-state.json', dataFile);
+  migrateLegacyWorkspaceFile(path.join(os.homedir(), '.debugmind'), 'secret', secretFile);
+  migrateLegacyWorkspaceFile(path.join(os.homedir(), '.debugmind'), 'state.json', dataFile);
 
   const localState = loadStateFromFile(dataFile);
   const dbUrl = resolveDatabaseUrl(env);
